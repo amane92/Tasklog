@@ -11,6 +11,8 @@ export interface Io {
   env: Readonly<Record<string, string | undefined>>;
   /** Writes one line to standard output. */
   out(text: string): void;
+  /** Writes one line to standard output and waits for backpressure drain and flush. */
+  writeLine?(text: string): Promise<void>;
   /** Writes one line to standard error. */
   err(text: string): void;
   /** A person is at the terminal, so questions can be asked. */

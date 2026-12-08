@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ApiError, UsageError, callOperation, send } from '../../spec/client.ts';
@@ -25,7 +25,7 @@ const HELP = [
   '      --target-name <名前>    移行先名を変更する（単一プロジェクト時のみ）',
   '      --[no-]comments         コメントと変更履歴を含める（既定: 含める）',
   '      --include-viewers       閲覧限定（roleType 4 / 6）をプロジェクトゲストとして含める',
-  '      --invite-role <権限>    roleType 2 の新規招待権限（guest / member、既定: guest）',
+  '      --invite-role <権限>    roleType 2 の新規招待権限（guest / member、既定: guest。管理者は常に member）',
   '      --allow-partial         一部データ欠損時も直接取り込みを続行する',
   '  -o, --out <ファイル>        JSON を保存し送信しない（- で標準出力。--push で保存＋送信）',
   '      --dry-run               件数と警告だけ確認し、保存も送信も行わない',
@@ -163,13 +163,14 @@ function createBacklogClient(origin: string, apiKey: string, io: Io, deps: Backl
     return 60_000;
   };
   return async (apiPath: string): Promise<unknown> => {
-    if (isSearch(apiPath)) {
-      const wait = nextSearchAt - deps.now();
-      if (wait > 0) await deps.sleep(wait);
-      nextSearchAt = Math.max(nextSearchAt, deps.now() + 1_000);
-    }
     const url = `${origin}/api/v2${apiPath}`;
+    const search = isSearch(apiPath);
     for (let retries = 0, rateWaits = 0; ;) {
+      if (search) {
+        const wait = nextSearchAt - deps.now();
+        if (wait > 0) await deps.sleep(wait);
+        nextSearchAt = deps.now() + 1_000;
+      }
       let res: Response;
       let text: string;
       try {
@@ -320,7 +321,8 @@ function buildMembers(
   >();
   const userNameById = new Map<string, string>();
   const seen = new Set<string>();
-  const stats = { role2: 0, guest: 0, excludedViewer: 0, unknown: 0 };
+  const stats = { guest: 0, excludedViewer: 0, unknown: 0 };
+  const role2Refs = new Set<string>();
   const recordName = (u: unknown): void => {
     const uid = isRecord(u) ? asNumber(u.id) : null;
     if (uid !== null && isRecord(u) && !userNameById.has(String(uid))) userNameById.set(String(uid), displayName(u, String(uid)));
@@ -344,7 +346,7 @@ function buildMembers(
       if (rt === 1 || adminRefs.has(ref))
         users.set(ref, { ref, name, email, role: 'member', project_role: adminRefs.has(ref) ? 'admin' : 'member' });
       else if (rt === 2) {
-        if (email) stats.role2++;
+        if (email) role2Refs.add(ref);
         users.set(ref, { ref, name, email, role: inviteRole, project_role: 'member' });
       } else if (rt === 3 || rt === 5 || ((rt === 4 || rt === 6) && includeViewers)) {
         if (rt === 3 || rt === 5) if (email) stats.guest++;
@@ -353,10 +355,6 @@ function buildMembers(
     }
   }
   const roleNotes: [number, string][] = [
-    [
-      stats.role2,
-      `${actualKey}: roleType 2 の新規招待アカウント（${stats.role2}名）は ${inviteRole} として作成します（--invite-role で変更可）`,
-    ],
     [stats.guest, `${actualKey}: 制限付きロール（roleType 3 / 5）${stats.guest} 名をゲストとして登録します`],
     [
       stats.excludedViewer,
@@ -375,7 +373,7 @@ function buildMembers(
     const member = uid !== null ? users.get(String(uid)) : undefined;
     return member && member.email ? null : displayName(u, uid !== null ? String(uid) : '') || null;
   };
-  return { users, userNameById, recordName, memberRef, nonMemberLabel };
+  return { users, userNameById, recordName, memberRef, nonMemberLabel, role2Refs };
 }
 
 async function exportProject(
@@ -386,7 +384,8 @@ async function exportProject(
   io: Io,
   deps: BacklogImportDeps,
   warnings: string[],
-  notes: string[]
+  notes: string[],
+  role2Trackers: { key: string; refs: ReadonlySet<string> }[]
 ) {
   const encKey = encodeURIComponent(sourceKey);
   io.err(`${sourceKey}: プロジェクト設定を取得中...`);
@@ -431,6 +430,7 @@ async function exportProject(
   }
 
   const members = buildMembers(rawMembers, rawAdmins, actualKey, opts.inviteRole, opts.includeViewers, notes);
+  role2Trackers.push({ key: actualKey, refs: members.role2Refs });
   const { items: issueTypes, nameById: typeNameById } = mapNamedItems(
     rawTypes,
     (t, name, _id, i) => ({ name, color: safeHex(t.color, '#7EA800'), display_order: i + 1 }),
@@ -713,7 +713,11 @@ function* serializeBundlesJson(bundles: readonly ProjectBundle[], exportedAt: st
   yield ']}';
 }
 
-function writeAtomicChunks(outPath: string, chunks: Iterable<string>): void {
+export function writeAtomicChunks(
+  outPath: string,
+  chunks: Iterable<string>,
+  writeFn: (fd: number, buffer: Uint8Array, offset: number, length: number) => number = writeSync
+): void {
   const resolved = path.resolve(outPath);
   const dir = path.dirname(resolved);
   mkdirSync(dir, { recursive: true });
@@ -721,14 +725,29 @@ function writeAtomicChunks(outPath: string, chunks: Iterable<string>): void {
   const fd = openSync(tmpPath, 'wx', 0o600);
   let closed = false;
   try {
-    for (const chunk of chunks) writeSync(fd, `${chunk}\n`);
+    for (const chunk of chunks) {
+      const buf = Buffer.from(`${chunk}\n`, 'utf8');
+      for (let off = 0; off < buf.length;) {
+        const written = writeFn(fd, buf, off, buf.length - off);
+        if (written <= 0) throw new Error(`ファイルへの書き込みが中断されました: ${outPath}`);
+        off += written;
+      }
+    }
     closeSync(fd);
     closed = true;
     chmodSync(tmpPath, 0o600);
     renameSync(tmpPath, resolved);
   } catch (err) {
-    if (!closed) closeSync(fd);
-    unlinkSync(tmpPath);
+    try {
+      if (!closed) closeSync(fd);
+    } catch (e) {
+      if (err instanceof Error && !err.cause) err.cause = e;
+    }
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch (e) {
+      if (err instanceof Error && !err.cause) err.cause = e;
+    }
     throw err;
   }
 }
@@ -943,7 +962,12 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   if (sourceKeys.length === 0)
     throw new UsageError('対象のプロジェクトが見つかりませんでした（--include-archived で終了案件も対象にできます）');
 
-  const [warnings, notes, bundles]: [string[], string[], ProjectBundle[]] = [[], [], []];
+  const [warnings, notes, bundles, role2Trackers]: [string[], string[], ProjectBundle[], { key: string; refs: ReadonlySet<string> }[]] = [
+    [],
+    [],
+    [],
+    [],
+  ];
   for (const key of sourceKeys) {
     bundles.push(
       await exportProject(
@@ -960,7 +984,8 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
         io,
         deps,
         warnings,
-        notes
+        notes,
+        role2Trackers
       )
     );
   }
@@ -980,6 +1005,22 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
       if (memberRefs.has(u.ref) || (u.email && memberEmails.has(u.email))) u.role = 'member';
     }
   }
+  for (let i = 0; i < bundles.length; i++) {
+    const { key: actualKey, refs } = role2Trackers[i];
+    let asInvite = 0;
+    let promoted = 0;
+    for (const u of bundles[i].users) {
+      if (!refs.has(u.ref)) continue;
+      if (u.role === inviteRole) asInvite++;
+      else promoted++;
+    }
+    if (asInvite > 0)
+      notes.push(
+        `${actualKey}: roleType 2 の新規招待アカウント（${asInvite}名）は ${inviteRole} として作成します（--invite-role で変更可）`
+      );
+    if (promoted > 0)
+      notes.push(`${actualKey}: 他プロジェクトで管理者の roleType 2 ユーザー（${promoted}名）は新規招待時に member として作成します`);
+  }
 
   const exportedAt = new Date(deps.now()).toISOString();
   for (const b of bundles) b.exported_at = exportedAt;
@@ -987,7 +1028,10 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   for (const n of notes) io.err(`補足: ${n}`);
 
   if (outPath === '-') {
-    for (const chunk of serializeBundlesJson(bundles, exportedAt, origin, true)) io.out(chunk);
+    for (const chunk of serializeBundlesJson(bundles, exportedAt, origin, true)) {
+      if (io.writeLine) await io.writeLine(chunk);
+      else io.out(chunk);
+    }
     return 0;
   }
 

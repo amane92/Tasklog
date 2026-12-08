@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import * as meRoute from '../../routes/api/auth/me.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
@@ -12,10 +13,11 @@ import * as wikisRoute from '../../routes/api/projects/[key]/wikis/index.ts';
 import type { Env } from '../../server/types.ts';
 import { ConnectionError, fetchFrom } from '../../cli/src/http.ts';
 import { importCommand } from '../../cli/src/import.ts';
-import { normalizeBacklogOrigin, redactSecret } from '../../cli/src/import-backlog.ts';
+import { normalizeBacklogOrigin, redactSecret, writeAtomicChunks } from '../../cli/src/import-backlog.ts';
 import type { BacklogFetch, BacklogImportDeps } from '../../cli/src/import-backlog.ts';
 import type { Connection, Io } from '../../cli/src/io.ts';
 import { main } from '../../cli/src/main.ts';
+import { writeStreamLine } from '../../cli/src/terminal.ts';
 import { ApiError, UsageError } from '../../spec/client.ts';
 import type { ApiRequest, Transport } from '../../spec/client.ts';
 import { createMemoryDb, issueApiKey, seededApiKey } from '../helpers/memory-db.ts';
@@ -34,6 +36,7 @@ interface RunOpts {
   answers?: string[];
   routeApp?: RouteApp;
   deps?: Partial<BacklogImportDeps>;
+  writeLine?: (text: string) => Promise<void>;
 }
 
 async function runCli(argv: string[], options: RunOpts = {}) {
@@ -45,6 +48,14 @@ async function runCli(argv: string[], options: RunOpts = {}) {
   const io: Io = {
     env: { TASKLOG_CONFIG: path.join(scratch, 'missing-config.json'), TMPDIR: scratch, ...options.env },
     out: (t) => void out.push(t),
+    ...(options.writeLine
+      ? {
+          writeLine: async (t: string) => {
+            await options.writeLine!(t);
+            out.push(t);
+          },
+        }
+      : undefined),
     err: (t) => void err.push(t),
     interactive: false,
     canPrompt: options.canPrompt ?? false,
@@ -778,11 +789,19 @@ describe('tasklog import backlog CLI', () => {
       ['PROJ', 'OLD']
     );
 
-    // Streaming -o - shares Search 1,000ms pacing across projects; -o <file> --no-push writes without Tasklog requests.
+    // Streaming -o - awaits sequential writeLine backpressure and shares Search 1,000ms pacing; -o <file> --no-push writes without Tasklog requests.
     let nowMs = 0;
     const sleeps: number[] = [];
+    let inFlightLines = 0;
+    let maxInFlightLines = 0;
     const stdoutRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1,P2', '-o', '-', '--no-comments'], {
       env: { BACKLOG_API_KEY: 'bkey' },
+      writeLine: async () => {
+        inFlightLines++;
+        maxInFlightLines = Math.max(maxInFlightLines, inFlightLines);
+        await new Promise((r) => setTimeout(r, 1));
+        inFlightLines--;
+      },
       deps: {
         fetch: makeProjFetch(0),
         sleep: async (ms) => {
@@ -794,6 +813,7 @@ describe('tasklog import backlog CLI', () => {
     });
     assert.equal(stdoutRes.code, 0, stdoutRes.err);
     assert.equal(stdoutRes.tasklogRequests.length, 0);
+    assert.equal(maxInFlightLines, 1);
     assert.deepEqual(
       JSON.parse(stdoutRes.out).projects.map((p: { project: { project_key: string } }) => p.project.project_key),
       ['P1', 'P2']
@@ -845,5 +865,82 @@ describe('tasklog import backlog CLI', () => {
       ).role,
       'admin'
     );
+
+    for (const pair of ['P1,P2', 'P2,P1']) {
+      const dryJson = await runCli(
+        ['import', 'backlog', '-d', 'example.backlog.com', '-p', pair, '--invite-role', 'guest', '--dry-run', '--no-comments', '--json'],
+        {
+          env: { BACKLOG_API_KEY: 'bkey' },
+          deps: { fetch: crossFetch },
+        }
+      );
+      assert.equal(dryJson.code, 0, dryJson.err);
+      const parsedDry = JSON.parse(dryJson.out) as { notes: string[] };
+      assert.equal(
+        parsedDry.notes.some((n) => n.includes('guest として作成します')),
+        false
+      );
+      assert.ok(parsedDry.notes.includes('P1: 他プロジェクトで管理者の roleType 2 ユーザー（1名）は新規招待時に member として作成します'));
+    }
+
+    // writeAtomicChunks completes multi-byte UTF-8 short writes and preserves existing output on write failure.
+    const atomicDir = path.join(scratch, 'atomic-check');
+    fs.mkdirSync(atomicDir, { recursive: true });
+    const atomicOut = path.join(atomicDir, 'out.json');
+    writeAtomicChunks(atomicOut, ['{"title":"日本語テスト","ok":true}'], (fd, buf, off, len) =>
+      fs.writeSync(fd, buf, off, Math.min(5, len))
+    );
+    assert.deepEqual(JSON.parse(fs.readFileSync(atomicOut, 'utf8')), { title: '日本語テスト', ok: true });
+
+    const keepFile = path.join(atomicDir, 'keep.json');
+    fs.writeFileSync(keepFile, '{"keep":true}\n', 'utf8');
+    assert.throws(() =>
+      writeAtomicChunks(keepFile, ['{"corrupt":"payload"}'], (fd, buf, off) => (off === 0 ? fs.writeSync(fd, buf, 0, 4) : 0))
+    );
+    assert.equal(fs.readFileSync(keepFile, 'utf8'), '{"keep":true}\n');
+    assert.deepEqual(fs.readdirSync(atomicDir).sort(), ['keep.json', 'out.json']);
+
+    // writeStreamLine drains and flushes every chunk on slow Writable streams.
+    const slowChunks: Buffer[] = [];
+    const slow = new Writable({
+      highWaterMark: 32,
+      write(chunk, _enc, cb) {
+        setTimeout(() => {
+          slowChunks.push(Buffer.from(chunk));
+          cb();
+        }, 2);
+      },
+    });
+    for (let i = 0; i < 4; i++) await writeStreamLine(slow, 'a'.repeat(128));
+    assert.equal(slow.writableLength, 0);
+    assert.equal(Buffer.concat(slowChunks).length, 4 * 129);
+
+    // Search 1,000ms pacing re-arms after transient 503 retries so subsequent Search calls still wait 1,000ms.
+    let retryClock = 0;
+    let countAttempts = 0;
+    const countTimes: number[] = [];
+    const issueTimes: number[] = [];
+    const retryRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1', '-o', '-', '--no-comments'], {
+      env: { BACKLOG_API_KEY: 'bkey' },
+      deps: {
+        fetch: async (input, init) => {
+          const p = new URL(input).pathname.replace('/api/v2', '');
+          if (p === '/issues/count') {
+            countTimes.push(retryClock);
+            if (++countAttempts === 1) return jsonRes({ errors: [{ message: 'busy' }] }, 503);
+            return jsonRes({ count: 1 });
+          }
+          if (p === '/issues') issueTimes.push(retryClock);
+          return makeProjFetch(0)(input, init);
+        },
+        sleep: async (ms) => {
+          retryClock += ms;
+        },
+        now: () => retryClock,
+      },
+    });
+    assert.equal(retryRes.code, 0, retryRes.err);
+    assert.deepEqual(countTimes, [0, 1000]);
+    assert.deepEqual(issueTimes, [2000]);
   });
 });
