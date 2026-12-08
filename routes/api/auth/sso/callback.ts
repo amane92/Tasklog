@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
-import { createSession } from '#server/auth.ts';
+import { claimUnverifiedAccount, createSession } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { nowSql, parseCookies } from '#server/http.ts';
 import { CLEAR_SSO_COOKIE, SSO_COOKIE, jwtClaims, loadReadySso, parseSsoFlow, validIdTokenClaims } from '#server/sso.ts';
@@ -87,6 +87,18 @@ export const GET = defineHandler(async (c) => {
     .bind(verified.email)
     .first<Pick<UserRow, 'id' | 'name' | 'email' | 'status'>>();
   if (!dbUser) return failure('account');
+  // A self-registered account's address was never proven; the provider now proves it, so this person takes the
+  // account over and what the registrant set up (password, sessions, API keys) goes.
+  if (await claimUnverifiedAccount(env.DB, dbUser.id)) {
+    await recordAuditLog(env.DB, {
+      user: dbUser,
+      action: 'SSOでメールアドレスを確認',
+      category: 'security',
+      target: dbUser.email,
+      details: { revoked: ['password', 'sessions', 'api_keys', 'mfa'] },
+      request,
+    });
+  }
   if (dbUser.status === 'invited') {
     // An admin invited this address and the identity provider has verified it, so the first sign-in accepts the invite.
     await env.DB.prepare(

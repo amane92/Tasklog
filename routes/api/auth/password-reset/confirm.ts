@@ -37,10 +37,13 @@ export const POST = defineHandler(async (c) => {
   const used = await env.DB.prepare('DELETE FROM password_reset_tokens WHERE id = ?').bind(reset.id).run();
   if (!used.meta.changes) return invalid();
 
-  await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+  // The reset link was mailed to the account's address, so following it proves the owner receives mail there.
+  await env.DB.prepare('UPDATE users SET password_hash = ?, email_verified = 1, updated_at = ? WHERE id = ?')
     .bind(await hashPassword(password), nowSql(), reset.user_id)
     .run();
-  for (const table of ['password_reset_tokens', 'sessions', 'mfa_challenges']) {
+  // A reset is how an owner takes the account back: every way in that someone else may have set up ends with it,
+  // personal API keys included.
+  for (const table of ['password_reset_tokens', 'sessions', 'mfa_challenges', 'api_keys']) {
     await env.DB.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(reset.user_id).run();
   }
   await recordAuditLog(env.DB, {

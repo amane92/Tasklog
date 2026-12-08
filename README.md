@@ -277,7 +277,10 @@ GITHUB_TOKEN=...
 GITHUB_WEBHOOK_SECRET=...
 RESEND_API_KEY=...
 APP_URL=https://tasklog.example.com
+SETUP_TOKEN=...
 ```
+
+`SETUP_TOKEN` を設定すると、ユーザーがまだいないデプロイで最初のアカウント（スペース管理者になります）を作るときに、この値の入力を求めます。公開した直後に第三者が先に管理者を作るのを防ぐため、本番では設定してください。2人目以降の登録には使いません。
 
 `APP_URL` は、ブラウザーのリクエストなしで発火する Webhook（受信メールで登録した課題など）のリンクを絶対 URL にするときだけ使います。メール本文のリンクはリクエストの origin から作るので、`APP_URL` は要りません。メールの送信元は `.env` ではなく [メール送信の設定](#メール送信の設定) で決めます。
 
@@ -307,6 +310,7 @@ bunx void secret put GITHUB_TOKEN
 bunx void secret put GITHUB_WEBHOOK_SECRET
 bunx void secret put RESEND_API_KEY
 bunx void secret put APP_URL
+bunx void secret put SETUP_TOKEN   # 初期管理者の作成に必要なトークン（推奨）
 ```
 
 Void がリソース ID を記録した `void.lock.json` が生成された場合はコミットしてください。
@@ -413,7 +417,7 @@ Secret を省略できるのは、`GITHUB_WEBHOOK_SECRET` を設定した環境�
 
 - **SAML には対応していません。** SSO は OpenID Connect だけです。ID トークンは、トークンエンドポイントから TLS で直接受け取ったものだけを使い、iss・aud・nonce・有効期限・`email_verified` を検証します。署名は検証しません（OpenID Connect Core 3.1.3.7 が認める方法です）。
 - **SSO はユーザーを作りません。** IdP が確認したメールアドレスと同じアドレスの、有効なアカウントだけがログインできます。ユーザーは管理者が追加するか、SCIM で作成します。
-- **受信メールは、差出人アドレスをメール基盤の検証結果のまま信用します。** 差出人を偽装できる経路で受信ドメインを運用しないでください。
+- **受信メールは、差出人アドレスをメール基盤の検証結果のまま信用します。** エンベロープの差出人と From ヘッダーのアドレスが一致しないメールと、認証結果で DMARC が失敗したメール、SPF が失敗して差出人ドメインの DKIM 署名もないメールは受け付けません。それでも、DMARC を設定していないドメインのアドレスは偽装されることがあります。メンバーのメールドメインには DMARC（`p=quarantine` 以上）を設定し、差出人を偽装できる経路で受信ドメインを運用しないでください。1人が送れるのは1時間に60通までです。
 
 連携後の設定（表示名、デフォルトブランチ、トークン、Webhook Secret、自動完了の有効・無効）は、Git タブの **連携設定** から変更できます。CLI では `tasklog repo add -p TASK owner/repo` / `tasklog repo edit -p TASK <ID> --default-branch main`、API では `PATCH /api/projects/{project}/git/repos/{repo}` です。トークンと Secret は保存後に画面や API へ返されません。
 

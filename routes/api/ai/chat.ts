@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { callCloudflareOrExternalLLM, handleLlmFailure } from '#server/ai.ts';
+import { AI_MESSAGE_MAX_LENGTH, callCloudflareOrExternalLLM, handleLlmFailure, spendAiRequest } from '#server/ai.ts';
 import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
@@ -29,6 +29,7 @@ export const POST = defineHandler(async (c) => {
   const message = String(body.message || '').trim();
   const projectKey = body.projectKey || '';
   if (!message) return error('質問内容を入力してください', 400);
+  if (message.length > AI_MESSAGE_MAX_LENGTH) return error(`質問は${AI_MESSAGE_MAX_LENGTH.toLocaleString()}文字までです`, 400);
   const history = (Array.isArray(body.history) ? body.history : [])
     .filter((m: { role?: unknown; content?: unknown }) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
     .slice(-MAX_HISTORY)
@@ -39,6 +40,8 @@ export const POST = defineHandler(async (c) => {
     project = await getProjectByKeyOrId(env.DB, projectKey);
     if (!project || !(await projectRole(env.DB, user, project.id))) return error('プロジェクトが見つかりません', 404);
   }
+  const spent = await spendAiRequest(env.DB, user.id);
+  if (spent) return spent;
 
   const visible = visibleProjects(user, 'i.project_id');
   const whereProj = project ? 'WHERE i.project_id = ?' : `WHERE ${visible.sql}`;
@@ -98,6 +101,23 @@ export const POST = defineHandler(async (c) => {
     issues.push(...closedRes.results);
   }
 
+  // AI Search indexes the stored files. A guest must not get the text of a file they could not download.
+  let hiddenStorageKeys: string[] = [];
+  if (env.AI_SEARCH && user.role !== 'admin') {
+    const projectIds = project ? [project.id] : null;
+    const attInternal = visibleInternalSql(user, 'a.project_id', 'a.is_internal');
+    const wikiInternal = visibleInternalSql(user, 'a.project_id', 'COALESCE(w.is_internal, 0)');
+    const scope = projectIds ? 'a.project_id = ?' : visibleProjects(user, 'a.project_id').sql;
+    const scopeParams = projectIds ?? visibleProjects(user, 'a.project_id').params;
+    const { results } = await env.DB.prepare(
+      `SELECT a.r2_key FROM attachments a LEFT JOIN wikis w ON w.id = a.wiki_id
+         WHERE ${scope} AND a.r2_key != '' AND NOT (${attInternal.sql} AND ${wikiInternal.sql})`
+    )
+      .bind(...scopeParams, ...attInternal.params, ...wikiInternal.params)
+      .all<{ r2_key: string }>();
+    hiddenStorageKeys = results.map((r) => r.r2_key);
+  }
+
   const issueLines = issues
     .map(
       (i) =>
@@ -121,7 +141,7 @@ export const POST = defineHandler(async (c) => {
     ]
       .filter(Boolean)
       .join('\n\n'),
-    { query: message, allowedProjectKeys }
+    { query: message, allowedProjectKeys, hiddenStorageKeys }
   );
   const failed = handleLlmFailure(llm);
   if (failed) return failed;

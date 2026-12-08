@@ -2,7 +2,7 @@ import { defineHandler } from 'void';
 import { hydrateIssuesWithPeople } from '#server/assignees.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
-import { buildActivityTypeClause } from '#server/dashboard.ts';
+import { ACTIVITY_INTERNAL_SQL, buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
 import { json, safeJsonParse } from '#server/http.ts';
 import { visibleInternalSql, visibleProjects } from '#server/projects.ts';
@@ -161,12 +161,15 @@ export const GET = defineHandler(async (c) => {
 
   const visibleCommentAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(cm_vis.is_internal, 0)');
   const visibleWikiAct = visibleInternalSql(user, 'a.project_id', 'COALESCE(w_vis.is_internal, 0)');
+  const visibleOwnFlagAct = visibleInternalSql(user, 'a.project_id', ACTIVITY_INTERNAL_SQL);
   const internalActJoin =
     user.role === 'admin'
       ? ''
       : 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id';
-  const internalActWhere = user.role === 'admin' ? '' : `AND ${visibleCommentAct.sql} AND ${visibleWikiAct.sql}`;
-  const internalActParams = user.role === 'admin' ? [] : [...visibleCommentAct.params, ...visibleWikiAct.params];
+  const internalActWhere =
+    user.role === 'admin' ? '' : `AND ${visibleCommentAct.sql} AND ${visibleWikiAct.sql} AND ${visibleOwnFlagAct.sql}`;
+  const internalActParams =
+    user.role === 'admin' ? [] : [...visibleCommentAct.params, ...visibleWikiAct.params, ...visibleOwnFlagAct.params];
 
   const activitiesStmt = env.DB.prepare(
     `WITH page AS (

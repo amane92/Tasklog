@@ -210,10 +210,14 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
 
   async function load() {
     disposeEditorBindings();
-    const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents`);
+    // The tree comes without content; only the page on screen is loaded whole.
+    const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents?summary=1`);
     docs = res.documents || [];
     if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
-    const current = docs.find((d) => d.id === activeId) || null;
+    const listed = docs.find((d) => d.id === activeId) || null;
+    const current = listed
+      ? { ...listed, ...(await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${listed.id}`)).document }
+      : null;
 
     function buildTree(parentId: number | null = null, depth = 0): string {
       return docs

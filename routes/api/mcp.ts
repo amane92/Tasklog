@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Handler } from 'hono';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
+import { captureAuditBody, recordApiAudit } from '#server/audit-registry.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { error, json } from '#server/http.ts';
@@ -26,7 +27,8 @@ const routeFiles = Object.keys(routeModules);
 
 /**
  * Runs an API request of a tool in this worker, as the user who called the MCP endpoint: the handler of
- * the route file that serves the path is mounted on a router of its own and called there.
+ * the route file that serves the path is mounted on a router of its own and called there. The request is
+ * audited as that route, as it would be through the REST API.
  */
 function inProcessTransport(c: CloudContext, user: AuthUser): Transport {
   return async (request) => {
@@ -42,19 +44,29 @@ function inProcessTransport(c: CloudContext, user: AuthUser): Transport {
     const app = new Hono<{ Variables: { currentUser: AuthUser | null } }>();
     app.use(async (inner, next) => {
       inner.set('currentUser', user);
+      const auditContext = inner as unknown as CloudContext;
+      const auditBody = captureAuditBody(auditContext);
       await next();
+      await recordApiAudit(auditContext, auditBody);
     });
     app.on(request.method, routePattern(file), handler);
     app.onError((err) => {
+      // The REST API hides the text of an exception (SQL, code paths), and so does a tool call.
       console.error('Tasklog API error in an MCP tool call:', err);
-      return error(err.message || 'Internal Server Error', 500, 'INTERNAL_ERROR');
+      return error('サーバー内部でエラーが発生しました', 500, 'INTERNAL_ERROR');
     });
 
     const url = new URL(request.path, c.req.url);
     url.search = new URLSearchParams(request.query).toString();
-    const init: RequestInit = { method: request.method };
+    // The caller's address and client reach the audit log and the rate limits of the inner route.
+    const headers = new Headers();
+    for (const name of ['CF-Connecting-IP', 'User-Agent']) {
+      const value = c.req.raw.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    const init: RequestInit = { method: request.method, headers };
     if (request.body) {
-      init.headers = { 'Content-Type': 'application/json' };
+      headers.set('Content-Type', 'application/json');
       init.body = JSON.stringify(request.body);
     }
     const response = await app.request(url.toString(), init, c.env, c.executionCtx);

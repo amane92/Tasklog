@@ -7,6 +7,16 @@ import type { AuditLogRow, UserRow } from '#server/types.ts';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+/** The most rows one CSV export holds. The whole file is built in the Worker's memory. */
+const MAX_CSV_ROWS = 50_000;
+/**
+ * The columns read back, with each free-text field cut to the length `recordAuditLog` now stores, so rows
+ * written before that bound cannot make a page or an export too large to build.
+ */
+const TEXT_CAP = 512;
+const AUDIT_COLUMNS = `id, actor_id, substr(actor_name, 1, ${TEXT_CAP}) AS actor_name, substr(actor_email, 1, ${TEXT_CAP}) AS actor_email,
+  substr(action, 1, ${TEXT_CAP}) AS action, category, substr(target, 1, ${TEXT_CAP}) AS target, details_json, ip_address,
+  substr(user_agent, 1, ${TEXT_CAP}) AS user_agent, location, created_at`;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CATEGORY_LABELS: Map<string, string> = new Map(AUDIT_CATEGORIES.map((c) => [c.id, c.label]));
 
@@ -107,7 +117,7 @@ function csvResponse(logs: AuditLogRow[]): Response {
   });
 }
 
-// GET /api/org/audit-logs?category=&actor=&from=&to=&tz=&q=&limit=&offset=  (format=csv exports every matching row)
+// GET /api/org/audit-logs?category=&actor=&from=&to=&tz=&q=&limit=&offset=  (format=csv exports the newest matching rows, up to MAX_CSV_ROWS)
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied } = requireAdmin(c.get('currentUser'));
@@ -117,15 +127,19 @@ export const GET = defineHandler(async (c) => {
   const order = 'ORDER BY created_at DESC, id DESC';
 
   if (url.searchParams.get('format') === 'csv') {
-    const { results } = await env.DB.prepare(`SELECT * FROM audit_logs ${query.where} ${order}`)
-      .bind(...query.params)
+    const { results } = await env.DB.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_logs ${query.where} ${order} LIMIT ?`)
+      .bind(...query.params, MAX_CSV_ROWS)
       .all<AuditLogRow>();
     return csvResponse(results);
   }
 
   const [countRes, pageRes, actorsRes] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS total FROM audit_logs ${query.where}`).bind(...query.params),
-    env.DB.prepare(`SELECT * FROM audit_logs ${query.where} ${order} LIMIT ? OFFSET ?`).bind(...query.params, query.limit, query.offset),
+    env.DB.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_logs ${query.where} ${order} LIMIT ? OFFSET ?`).bind(
+      ...query.params,
+      query.limit,
+      query.offset
+    ),
     env.DB.prepare(
       'SELECT id, user_id, name FROM users u WHERE EXISTS (SELECT 1 FROM audit_logs a WHERE a.actor_id = u.id) ORDER BY u.name ASC'
     ),

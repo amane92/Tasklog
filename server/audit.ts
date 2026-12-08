@@ -33,6 +33,9 @@ export interface AuditLogInput {
 
 // A User-Agent header has no length limit of its own; this keeps one row from carrying an arbitrary blob.
 const USER_AGENT_MAX_LENGTH = 512;
+// Rows are kept for good and anyone can cause one (a failed sign-in records the login typed), so every
+// free-text field is bounded too.
+const TEXT_MAX_LENGTH = 512;
 
 /** "City, CC" from the edge data Cloudflare attaches to a request, or '' when the request carries none. */
 function requestLocation(request: Request | null): string {
@@ -55,11 +58,11 @@ export async function recordAuditLog(
       )
       .bind(
         user?.id || null,
-        user?.name || 'System',
-        user?.email || '',
-        action,
-        category,
-        target,
+        (user?.name || 'System').slice(0, TEXT_MAX_LENGTH),
+        (user?.email || '').slice(0, TEXT_MAX_LENGTH),
+        action.slice(0, TEXT_MAX_LENGTH),
+        category.slice(0, TEXT_MAX_LENGTH),
+        String(target).slice(0, TEXT_MAX_LENGTH),
         JSON.stringify(details),
         ip,
         userAgent,

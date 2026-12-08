@@ -4,9 +4,13 @@ import { requestSession, requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { error, json, nowSql, parseBody } from '#server/http.ts';
 import { loadMfaAccount, mfaState, newRecoveryCodes, sessionOnlyError } from '#server/mfa.ts';
+import { recheckPassword } from '#server/password-recheck.ts';
 import { matchTotp } from '#server/totp.ts';
 
-/** Confirms the pending secret with a code from the app, turns two-step verification on and returns the recovery codes once. */
+/**
+ * Confirms the pending secret with a code from the app and the account password, turns two-step verification on and
+ * returns the recovery codes once.
+ */
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
@@ -18,6 +22,13 @@ export const POST = defineHandler(async (c) => {
   if (!account?.mfa_secret || mfaState(account) !== 'pending') {
     return error('2段階認証の設定を最初からやり直してください。', 409, 'MFA_NOT_PENDING');
   }
+  // Turning the second factor on ends the owner's other sessions and binds sign-in to this authenticator, so whoever
+  // holds only a session must not be able to do it: the password is asked for, as for turning it off.
+  const wrong = await recheckPassword(env.DB, request, user, String(body.password ?? ''), account.password_hash, {
+    message: 'パスワードが正しくありません',
+    purpose: '2段階認証の有効化',
+  });
+  if (wrong) return wrong;
   const counter = await matchTotp(account.mfa_secret, String(body.code ?? ''), Date.now());
   if (counter === null) return error('確認コードが正しくありません', 400, 'MFA_CODE_INVALID');
 

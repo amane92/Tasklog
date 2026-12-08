@@ -156,7 +156,7 @@ async function enrol(h: Harness, cookie: string): Promise<{ secret: string; reco
   const setup = await h.as(cookie, '/api/users/me/mfa/setup', 'POST');
   assert.equal(setup.status, 200);
   const secret: string = setup.data.secret;
-  const enabled = await h.as(cookie, '/api/users/me/mfa/enable', 'POST', { code: totp(secret, stepAt(Date.now())) });
+  const enabled = await h.as(cookie, '/api/users/me/mfa/enable', 'POST', { code: totp(secret, stepAt(Date.now())), password: PASSWORD });
   assert.equal(enabled.status, 200);
   return { secret, recoveryCodes: enabled.data.recovery_codes };
 }

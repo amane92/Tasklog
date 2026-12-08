@@ -18,6 +18,9 @@ function headersFor(connection: Connection): Record<string, string> {
 /** Sends a request to the server as it is and returns the response as it is. */
 export async function fetchFrom(connection: Connection, path: string, init: RequestInit = {}): Promise<Response> {
   const target = new URL(path, connection.url);
+  // The API key goes only to the configured server: a path such as `//other.example/x` names another host.
+  if (target.origin !== new URL(connection.url).origin)
+    throw new ConnectionError(target.origin, new Error('設定したサーバー以外には送りません'));
   try {
     return await fetch(target, {
       ...init,

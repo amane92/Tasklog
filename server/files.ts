@@ -15,6 +15,7 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
   const att = await env.DB.prepare('SELECT * FROM attachments WHERE id = ?').bind(Number(id)).first<AttachmentRow>();
   const role = att ? await projectRole(env.DB, user, att.project_id) : null;
   if (!att || !role) return { denied: error('ファイルが見つかりません', 404), att: null };
+  if (att.is_internal === 1 && isGuestRole(user, role)) return { denied: error('ファイルが見つかりません', 404), att: null };
   if (att.wiki_id && isGuestRole(user, role)) {
     const wiki = await env.DB.prepare('SELECT is_internal FROM wikis WHERE id = ?').bind(att.wiki_id).first<{ is_internal: number }>();
     if (wiki?.is_internal === 1) return { denied: error('ファイルが見つかりません', 404), att: null };
@@ -25,6 +26,24 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
     if (off) return { denied: off, att: null };
   }
   return { denied: null, att };
+}
+
+/**
+ * Marks the files an internal note links to (`/api/attachments/<id>/download`) as internal, so guests can no
+ * longer list or download them. Only files of that issue, or files not yet attached to anything, are touched:
+ * a shared file a note links to stays shared.
+ */
+export async function markNoteAttachmentsInternal(db: D1Database, projectId: number, issueId: number, content: string): Promise<void> {
+  const ids = [...content.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1]));
+  if (ids.length === 0) return;
+  await db
+    .prepare(
+      `UPDATE attachments SET is_internal = 1
+         WHERE project_id = ? AND is_shared_file = 0 AND (issue_id = ? OR (issue_id IS NULL AND wiki_id IS NULL))
+           AND id IN (SELECT value FROM json_each(?))`
+    )
+    .bind(projectId, issueId, JSON.stringify(ids))
+    .run();
 }
 
 /** Removes `keys` from the bucket. R2 deletes at most 1000 keys per call. */
@@ -92,14 +111,38 @@ const VIDEO_TYPES = new Map([
   ['ogv', 'video/ogg'],
 ]);
 
+const TOKEN = /^[a-z0-9][a-z0-9.+-]*$/;
+
+/**
+ * A media type rebuilt from its parts: the lowercase `type/subtype`, plus a `charset` when one is given, or
+ * `application/octet-stream` when the value is not a media type. Anything else is dropped, including what
+ * follows a comma: browsers read `text/plain;,text/html` as HTML.
+ */
+export function canonicalMediaType(raw: unknown): string {
+  const [head, ...params] = String(raw ?? '')
+    .split(',')[0]
+    .split(';')
+    .map((part) => part.trim().toLowerCase());
+  const parts = head.split('/');
+  if (parts.length !== 2 || !parts.every((part) => TOKEN.test(part))) return 'application/octet-stream';
+  const [type, subtype] = parts;
+  const charset = params.map((p) => /^charset="?([a-z0-9._-]{1,40})"?$/.exec(p)?.[1]).find(Boolean);
+  return charset ? `${type}/${subtype}; charset=${charset}` : `${type}/${subtype}`;
+}
+
+/** The `type/subtype` of a media type `canonicalMediaType` returned. */
+export function mediaTypeEssence(type: string): string {
+  return type.split(';')[0];
+}
+
 /**
  * The type an attachment is served as. A stored type other than the generic
  * `application/octet-stream` wins; without one, a video extension names the type so
  * browsers play the file inline.
  */
 export function attachmentContentType(stored: string | null | undefined, filename: string): string {
-  const declared = (stored ?? '').trim();
-  if (declared && declared.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') return declared;
+  const declared = canonicalMediaType(stored);
+  if (declared !== 'application/octet-stream') return declared;
   const ext = /\.([a-z0-9]+)$/i.exec(filename)?.[1]?.toLowerCase() ?? '';
-  return VIDEO_TYPES.get(ext) ?? (declared || 'application/octet-stream');
+  return VIDEO_TYPES.get(ext) ?? declared;
 }

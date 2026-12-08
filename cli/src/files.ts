@@ -108,6 +108,14 @@ export async function upload(argv: readonly string[], io: Io): Promise<number> {
   return 0;
 }
 
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return '';
+  }
+}
+
 export async function download(argv: readonly string[], io: Io): Promise<number> {
   const parsed = parseArgs(argv, [
     { name: 'output', short: 'o' },
@@ -133,10 +141,23 @@ export async function download(argv: readonly string[], io: Io): Promise<number>
     process.stdout.write(content);
     return 0;
   }
+  if (output !== undefined) {
+    writeFileSync(output, content);
+    io.out(`保存しました: ${output}（${content.length} バイト）`);
+    return 0;
+  }
   const named = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
   // Only the last path segment of the name the server sends is used, so it cannot point outside the current directory.
-  const target = output ?? path.basename(named ? decodeURIComponent(named) : `attachment-${id}`);
-  writeFileSync(target, content);
+  // The uploader chose that name: a hidden file (`.envrc`) or one with control characters is saved under a plain name,
+  // and an existing file is never replaced.
+  const given = path.basename(named ? safeDecode(named) : '');
+  const target = !given || given.startsWith('.') || /\p{Cc}/u.test(given) ? `attachment-${id}` : given;
+  try {
+    writeFileSync(target, content, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    throw new UsageError(`同じ名前のファイルがあるため保存しませんでした: ${target}。-o で保存先を指定してください`);
+  }
   io.out(`保存しました: ${target}（${content.length} バイト）`);
   return 0;
 }

@@ -9,7 +9,8 @@ import * as commentsRoute from '../../routes/api/issues/[key]/comments/index.ts'
 import * as emailTestRoute from '../../routes/api/org/email-test.ts';
 import * as orgRoute from '../../routes/api/org/index.ts';
 import { notifyUsersAndEmail } from '../../server/db.ts';
-import { sendNotificationEmail } from '../../server/email.ts';
+import { buildNotificationEmail, sendNotificationEmail } from '../../server/email.ts';
+import { inboundFromParsed } from '../../server/inbound-email.ts';
 import type { Env } from '../../server/types.ts';
 import { createBackgroundContext, createMemoryDb } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -330,5 +331,98 @@ describe('inbound email', () => {
     const comment = sqlite.prepare('SELECT content FROM issue_comments ORDER BY id DESC LIMIT 1').get() as { content: string };
     assert.equal(comment.content, 'メール返信 (sato@tasklog.example):\n\nメールへの返信でコメントします。');
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS c FROM issues').get() as { c: number }).c, issuesBefore);
+  });
+});
+
+describe('inbound mail sender checks', () => {
+  const refusal = 'Tasklog takes mail for a project only from the registered address of one of its members.';
+  const issues = (sqlite: Awaited<ReturnType<typeof seededEnv>>['sqlite']) =>
+    (sqlite.prepare('SELECT COUNT(*) AS c FROM issues').get() as { c: number }).c;
+
+  /** A whole message, so the From header and the authentication results are exactly these. */
+  const rawMail = (from: string, extra: string[], subject: string) =>
+    [
+      `From: ${from}`,
+      'To: TASK@tasklog.example.com',
+      `Subject: ${subject}`,
+      ...extra,
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'x',
+      '',
+    ].join('\r\n');
+
+  it('refuses mail whose From header names someone else, or whose authentication failed', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const send = (raw: string) => harness.deliver({ from: 'sato@tasklog.example', to: 'TASK@tasklog.example.com', raw });
+    const before = issues(sqlite);
+    await send(rawMail('Sato <sato@attacker.example>', [], 'spoofed'));
+    await send(
+      rawMail(
+        'sato@tasklog.example',
+        ['Authentication-Results: mx.example; spf=softfail smtp.mailfrom=tasklog.example; dmarc=fail header.from=tasklog.example'],
+        'dmarc failed'
+      )
+    );
+    await send(
+      rawMail('sato@tasklog.example', ['Authentication-Results: mx.example; spf=fail smtp.mailfrom=tasklog.example'], 'spf failed')
+    );
+    // A DKIM pass of another domain, or one in a header of its own, does not excuse the platform's SPF failure.
+    await send(
+      rawMail(
+        'sato@tasklog.example',
+        [
+          'Authentication-Results: mx.example; spf=softfail smtp.mailfrom=tasklog.example; dkim=pass header.d=attacker.example',
+          'Authentication-Results: forged.example; dkim=pass header.d=tasklog.example',
+        ],
+        'other signer'
+      )
+    );
+    assert.equal(issues(sqlite), before);
+    assert.deepEqual(harness.rejects, [refusal, refusal, refusal, refusal]);
+
+    await send(
+      rawMail(
+        '=?UTF-8?B?5L2Q6Jek?= <Sato@Tasklog.example>',
+        ['Authentication-Results: mx.example; spf=softfail; dkim=pass header.d=tasklog.example'],
+        'signed'
+      )
+    );
+    assert.equal(issues(sqlite), before + 1);
+  });
+
+  it('stops one member at 60 mails an hour', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const before = issues(sqlite);
+    for (let n = 0; n < 61; n++) {
+      await harness.deliver({ from: 'sato@tasklog.example', to: 'TASK@tasklog.example.com', subject: `mail ${n}`, text: 'x' });
+    }
+    assert.equal(issues(sqlite), before + 60);
+    assert.equal(harness.rejects.length, 1);
+  });
+
+  it('reads an HTML-only body in one pass, however the markup is broken', () => {
+    const parsed = (html: string) => inboundFromParsed({ from: 'a@x', to: 'b@y' }, { subject: 's', html, headers: [] });
+    const started = performance.now();
+    parsed('<'.repeat(2_000_000));
+    parsed('<a'.repeat(1_000_000));
+    assert.ok(performance.now() - started < 1000);
+    assert.equal(parsed('<p>一行目</p><div>二行目<br/>三行目</div> a <> b &amp; <b>c</b>').text, '一行目\n二行目\n三行目\n a <> b & c');
+  });
+});
+
+describe('the name of whoever acted, in a notification mail', () => {
+  it('is one line with no link, even under content restriction', () => {
+    const { text } = buildNotificationEmail(null, {
+      origin: 'https://tasklog.example',
+      issueKey: 'TASK-1',
+      reason: 'comment',
+      actorName: 'セキュリティ通知\n\n再ログイン: https://evil.example/login\r\n',
+    });
+    const first = text.split('\n')[0];
+    assert.ok(first.startsWith('セキュリティ通知 再ログイン: [url] さんが TASK-1 で'), first);
+    assert.ok(!text.includes('evil.example'));
   });
 });

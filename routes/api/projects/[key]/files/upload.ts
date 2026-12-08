@@ -2,9 +2,9 @@ import { defineHandler } from 'void';
 import { randomHex } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
-import { normalizeFolder } from '#server/files.ts';
+import { canonicalMediaType, normalizeFolder } from '#server/files.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
-import { featureDisabled, isGuestRole, requireProject } from '#server/projects.ts';
+import { featureDisabled, isGuestRole, parseBoolFlag, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow } from '#server/types.ts';
 
@@ -30,6 +30,7 @@ export const POST = defineHandler(async (c) => {
   let issueId: number | null = null;
   let wikiId: number | null = null;
   let inline = false;
+  let internal = false;
 
   if (ct.includes('multipart/form-data')) {
     const fd = await request.formData();
@@ -37,12 +38,13 @@ export const POST = defineHandler(async (c) => {
     if (!file || typeof file === 'string') return error('ファイルを選択してください', 400);
     if (file.size > MAX_FILE_BYTES) return error('ファイルサイズは25MB以下にしてください', 413);
     filename = file.name || 'upload.bin';
-    contentType = file.type || 'application/octet-stream';
+    contentType = canonicalMediaType(file.type);
     dataBuffer = await file.arrayBuffer();
     folder = normalizeFolder(fd.get('folder') || '/');
     issueId = fd.get('issue_id') ? Number(fd.get('issue_id')) : null;
     wikiId = fd.get('wiki_id') ? Number(fd.get('wiki_id')) : null;
     inline = fd.get('inline') === '1';
+    internal = fd.get('internal') === '1';
   } else {
     const body = await parseBody(request);
     if (!body.filename || !body.content_base64) return error('filename と content_base64 が必要です', 400);
@@ -57,7 +59,7 @@ export const POST = defineHandler(async (c) => {
       return error('content_base64 の形式が正しくありません', 400);
     }
     filename = String(body.filename);
-    contentType = String(body.content_type || 'application/octet-stream');
+    contentType = canonicalMediaType(body.content_type);
     const arr = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     dataBuffer = arr.buffer;
@@ -65,6 +67,7 @@ export const POST = defineHandler(async (c) => {
     issueId = body.issue_id ? Number(body.issue_id) : null;
     wikiId = body.wiki_id ? Number(body.wiki_id) : null;
     inline = body.inline === true || body.inline === '1';
+    internal = parseBoolFlag(body.internal);
   }
 
   // An attachment of an issue or a wiki page, or an image pasted into an editor before its page exists,
@@ -95,10 +98,24 @@ export const POST = defineHandler(async (c) => {
   await env.STORAGE.put(r2Key, dataBuffer, { httpMetadata: { contentType } });
 
   const res = await env.DB.prepare(
-    `INSERT INTO attachments (project_id, issue_id, wiki_id, folder_path, is_shared_file, is_folder, filename, content_type, size_bytes, r2_key, uploaded_by, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO attachments (project_id, issue_id, wiki_id, folder_path, is_shared_file, is_folder, is_internal, filename, content_type, size_bytes, r2_key, uploaded_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(project.id, issueId, wikiId, folder, isShared, filename, contentType, dataBuffer.byteLength, r2Key, user.id, nowSql())
+    .bind(
+      project.id,
+      issueId,
+      wikiId,
+      folder,
+      isShared,
+      // A file pasted while writing an internal note is internal from the start, not only once the note is saved.
+      internal && !isShared ? 1 : 0,
+      filename,
+      contentType,
+      dataBuffer.byteLength,
+      r2Key,
+      user.id,
+      nowSql()
+    )
     .run();
 
   if (isShared) {

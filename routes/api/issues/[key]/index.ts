@@ -115,7 +115,7 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare(
       `SELECT a.*, u.name as uploader_name
        FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
-       WHERE a.issue_id = ? ORDER BY a.created_at DESC`
+       WHERE a.issue_id = ? ${guest ? 'AND a.is_internal = 0' : ''} ORDER BY a.created_at DESC`
     ).bind(issue.id),
     env.DB.prepare(
       `SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`

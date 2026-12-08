@@ -21,6 +21,23 @@ export async function projectRole(db: D1Database, user: AuthUser, projectId: num
   return user.role === 'guest' ? 'member' : row.role;
 }
 
+/**
+ * Bounds for the lists every project page loads whole (milestones, categories), which any project member can
+ * add to: the page stays loadable whatever one member writes.
+ */
+export const MAX_NAME_LENGTH = 100;
+
+/**
+ * Why a wiki page cannot take `name`, or null. `.` and `..` would be read as path steps in a URL, and a guest's
+ * page named with digits only would be found in place of the page whose id those digits are.
+ */
+export function wikiNameProblem(name: string, guest: boolean): string | null {
+  if (name === '.' || name === '..') return 'Wikiページ名に「.」「..」は使えません';
+  if (guest && /^\d+$/.test(name)) return 'ゲストユーザーは数字だけのWikiページ名を付けられません';
+  return null;
+}
+export const MAX_LIST_ROWS_PER_PROJECT = 300;
+
 /** Parses a boolean flag from JSON or form payloads (`true`, `1`, `'1'`, `'true'`). */
 export function parseBoolFlag(value: unknown): boolean {
   if (typeof value === 'boolean') return value;

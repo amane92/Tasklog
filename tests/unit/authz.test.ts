@@ -200,18 +200,20 @@ describe('a downloaded attachment', () => {
 
   it('opens in the browser only when its type cannot run script, and is saved as a file otherwise', async () => {
     const w = await workspace();
-    const expected: [string, string, string, string | null][] = [
-      ['report.html', 'text/html', "attachment; filename*=UTF-8''report.html", "sandbox; default-src 'none'"],
-      ['logo.svg', 'image/svg+xml', "attachment; filename*=UTF-8''logo.svg", "sandbox; default-src 'none'"],
-      ['photo.png', 'image/png', "inline; filename*=UTF-8''photo.png", null],
-      ['notes.txt', 'text/plain; charset=utf-8', "inline; filename*=UTF-8''notes.txt", null],
+    // [file, declared type, type served, disposition, policy]. A type that could run as a page or a script
+    // goes out as a plain download.
+    const expected: [string, string, string, string, string | null][] = [
+      ['report.html', 'text/html', 'application/octet-stream', "attachment; filename*=UTF-8''report.html", "sandbox; default-src 'none'"],
+      ['logo.svg', 'image/svg+xml', 'image/svg+xml', "attachment; filename*=UTF-8''logo.svg", "sandbox; default-src 'none'"],
+      ['photo.png', 'image/png', 'image/png', "inline; filename*=UTF-8''photo.png", null],
+      ['notes.txt', 'text/plain; charset=utf-8', 'text/plain; charset=utf-8', "inline; filename*=UTF-8''notes.txt", null],
     ];
-    for (const [filename, contentType, disposition, policy] of expected) {
-      const up = await upload(w, filename, contentType);
+    for (const [filename, declaredType, servedType, disposition, policy] of expected) {
+      const up = await upload(w, filename, declaredType);
       assert.equal(up.status, 201);
       const res = await w.app.request(`/api/attachments/${up.data.attachment.id}/download`, { headers: w.as('admin') });
       assert.equal(res.status, 200);
-      assert.equal(res.headers.get('Content-Type'), contentType);
+      assert.equal(res.headers.get('Content-Type'), servedType);
       assert.equal(res.headers.get('Content-Disposition'), disposition);
       assert.equal(res.headers.get('Content-Security-Policy'), policy);
       assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');

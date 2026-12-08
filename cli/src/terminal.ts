@@ -30,7 +30,8 @@ function askHidden(question: string): Promise<string> {
   });
 }
 
-async function ask(question: string, hidden = false): Promise<string> {
+async function ask(text: string, hidden = false): Promise<string> {
+  const question = printable(text, true);
   if (hidden) return askHidden(question);
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -38,6 +39,15 @@ async function ask(question: string, hidden = false): Promise<string> {
   } finally {
     prompt.close();
   }
+}
+
+/**
+ * Text from the server as the terminal should show it: control characters (escape sequences, carriage returns)
+ * become U+FFFD, so a title or a file name cannot move the cursor, clear lines or write the clipboard. Tabs and
+ * line breaks stay. JSON output has no raw C0 characters to replace; C1 characters are replaced only on a terminal.
+ */
+export function printable(text: string, terminal: boolean): string {
+  return text.replace(/[^\P{Cc}\t\n]/gu, (char) => (terminal || char.charCodeAt(0) < 0x80 ? '\ufffd' : char));
 }
 
 /** The real terminal, file system and network. */
@@ -49,8 +59,8 @@ export function terminalIo(): Io {
   });
   return {
     env: process.env,
-    out: (text) => void process.stdout.write(`${text}\n`),
-    err: (text) => void process.stderr.write(`${text}\n`),
+    out: (text) => void process.stdout.write(`${printable(text, Boolean(process.stdout.isTTY))}\n`),
+    err: (text) => void process.stderr.write(`${printable(text, Boolean(process.stderr.isTTY))}\n`),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     async readInput() {
       let text = '';

@@ -2,6 +2,7 @@ import { recordActivity } from './db.ts';
 import { nowSql, extractIssueKeys } from './http.ts';
 import { reindexIssue, upsertSearchIndex } from './jp-search.ts';
 import { projectRole } from './projects.ts';
+import { consumeRateLimit } from './rate-limit.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
 import type { ParsedEmail } from 'void/email';
 import type { AuthUser, Env, IssueRow, IssueTypeRow, ProjectRow, StatusRow } from './types.ts';
@@ -11,30 +12,99 @@ export interface InboundEmail {
   /** Envelope sender and recipient, as Cloudflare received them. */
   from: string;
   to: string;
+  /**
+   * The address of the From header, which DMARC protects, or null when the mail has none. A parsed mail
+   * always sets it; a caller that leaves it out (a test) skips the check.
+   */
+  headerFrom?: string | null;
+  /** The Authentication-Results and ARC-Authentication-Results values in the mail. */
+  authResults?: string[];
   subject: string;
   text: string;
+}
+
+/** HTML past this length is not read: the body keeps 10,000 characters, and markup takes far more room than text. */
+const MAX_HTML_LENGTH = 200_000;
+const LINE_BREAK_TAG = /^(br|\/p|\/div|\/li)\b/i;
+
+/** The text of an HTML part: one pass over the markup, a line break for each block end, no tags. */
+function htmlToText(html: string): string {
+  const src = html.slice(0, MAX_HTML_LENGTH);
+  let out = '';
+  let at = 0;
+  while (at < src.length) {
+    const open = src.indexOf('<', at);
+    const close = open === -1 ? -1 : src.indexOf('>', open + 1);
+    if (close === -1) {
+      out += src.slice(at);
+      break;
+    }
+    if (close === open + 1) {
+      // `<>` is text, not a tag.
+      out += src.slice(at, close + 1);
+      at = close + 1;
+      continue;
+    }
+    out += src.slice(at, open);
+    if (LINE_BREAK_TAG.test(src.slice(open + 1, Math.min(close, open + 6)))) out += '\n';
+    at = close + 1;
+  }
+  return out
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }
 
 /** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */
 export function inboundFromParsed(
   envelope: { from: string; to: string },
-  parsed: Pick<ParsedEmail, 'subject' | 'text' | 'html'>
+  parsed: Pick<ParsedEmail, 'subject' | 'text' | 'html' | 'from' | 'headers'>
 ): InboundEmail {
-  const text =
-    parsed.text ||
-    (parsed.html || '')
-      .replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&');
-  return { from: envelope.from, to: envelope.to, subject: parsed.subject || '', text };
+  const authResults = parsed.headers
+    .filter((header) => header.key === 'authentication-results' || header.key === 'arc-authentication-results')
+    .map((header) => header.value);
+  return {
+    from: envelope.from,
+    to: envelope.to,
+    headerFrom: parsed.from?.address ?? null,
+    authResults,
+    subject: parsed.subject || '',
+    text: parsed.text || htmlToText(parsed.html || ''),
+  };
 }
+
+/** True when `signer` is the sender's domain or a parent of it (relaxed DMARC alignment). */
+function alignedDomain(signer: string, senderDomain: string): boolean {
+  const d = signer.trim().toLowerCase().replace(/\.$/, '');
+  return d !== '' && (senderDomain === d || senderDomain.endsWith(`.${d}`));
+}
+
+/**
+ * True when one authentication result in the mail says the sender failed: DMARC failed, or SPF failed and that
+ * same result shows no passing DKIM signature of the sender's own domain. Each result is read on its own, so a
+ * header the sender wrote into the mail can make it fail but cannot excuse another header's failure.
+ */
+function failedAuthentication(results: string[], senderDomain: string): boolean {
+  return results.some((value) => {
+    const parts = value.split(';').map((part) => part.trim());
+    if (parts.some((part) => /^dmarc=fail\b/i.test(part))) return true;
+    if (!parts.some((part) => /^spf=(soft)?fail\b/i.test(part))) return false;
+    return !parts.some((part) => {
+      if (!/^dkim=pass\b/i.test(part)) return false;
+      const signer = /\bheader\.d=([^\s;]+)/i.exec(part)?.[1];
+      return signer !== undefined && alignedDomain(signer, senderDomain);
+    });
+  });
+}
+
+/** Mail one member can file in an hour. */
+const SENDER_HOURLY_LIMIT = 60;
 
 /** What became of an inbound mail. A refused mail changed nothing. */
 export type InboundOutcome =
-  { accepted: 'issue' | 'comment'; issueKey: string } | { refused: 'unknown_project' | 'unknown_sender' | 'not_a_member' };
+  | { accepted: 'issue' | 'comment'; issueKey: string }
+  | { refused: 'unknown_project' | 'unknown_sender' | 'not_a_member' | 'unauthenticated' | 'rate_limited' };
 
 /**
  * Inbound Email-to-Issue. A mail acts as the Tasklog user whose address sent it, with that user's access:
@@ -43,7 +113,9 @@ export type InboundOutcome =
  * - A subject carrying the key of an issue in that project (e.g. `[TASK-12]`) appends a comment to it,
  *   any other subject creates a new issue.
  *
- * The sender is the envelope address, so this is only as strong as the sender authentication of the mail
+ * The sender is the envelope address. It must also be the address of the From header, which DMARC protects.
+ * A mail is refused when an authentication result says DMARC failed, or SPF failed with no DKIM signature of the
+ * sender's domain. A domain without DMARC is still only as strong as the sender authentication of the mail
  * platform in front of it.
  */
 export async function handleInboundEmail(
@@ -57,6 +129,16 @@ export async function handleInboundEmail(
   const toEmail = String(message.to || '').trim();
   const subject = message.subject.trim() || '(件名なし)';
   const bodyText = message.text.trim().slice(0, 10000);
+
+  if (
+    message.headerFrom !== undefined &&
+    String(message.headerFrom ?? '')
+      .trim()
+      .toLowerCase() !== fromEmail
+  ) {
+    return { refused: 'unauthenticated' };
+  }
+  if (failedAuthentication(message.authResults ?? [], fromEmail.split('@').pop() ?? '')) return { refused: 'unauthenticated' };
 
   const localPart = toEmail.split('@')[0] || '';
   const candidateKey = (localPart.includes('+') ? localPart.split('+').pop()! : localPart).toUpperCase();
@@ -72,6 +154,8 @@ export async function handleInboundEmail(
   const sender = senderRes.results[0] as AuthUser | undefined;
   if (!sender) return { refused: 'unknown_sender' };
   if (!(await projectRole(env.DB, sender, project.id))) return { refused: 'not_a_member' };
+  const quota = await consumeRateLimit(env.DB, { key: `inbound:sender:${sender.id}`, limit: SENDER_HOURLY_LIMIT, windowSec: 3600 });
+  if (!quota.allowed) return { refused: 'rate_limited' };
   const now = nowSql();
 
   const subjectKeys = extractIssueKeys(subject);

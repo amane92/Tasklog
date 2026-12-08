@@ -217,13 +217,15 @@ const SECTIONS = [
     del('users.deleteApiKey', `${ME}/api-keys/{key}`, '自分の個人 API キーを削除する', { params: { key: id('API キー') } }),
     get('users.mfaStatus', `${ME}/mfa`, '自分の2段階認証の設定状態を取得する'),
     post('users.mfaSetup', `${ME}/mfa/setup`, '2段階認証のシークレットと QR コード URL を生成する'),
-    post('users.mfaEnable', `${ME}/mfa/enable`, '確認コードを検証して2段階認証を有効化する', {
-      body: { code: reqStr('確認コード') },
+    post('users.mfaEnable', `${ME}/mfa/enable`, '確認コードとパスワードを検証して2段階認証を有効化する', {
+      body: { code: reqStr('確認コード'), password: reqStr('現在のパスワード') },
     }),
     post('users.mfaDisable', `${ME}/mfa/disable`, 'パスワードを確認して2段階認証を無効化する', {
       body: { password: reqStr('現在のパスワード') },
     }),
-    post('users.mfaRecoveryCodes', `${ME}/mfa/recovery-codes`, '2段階認証のリカバリーコードを再発行する'),
+    post('users.mfaRecoveryCodes', `${ME}/mfa/recovery-codes`, 'パスワードを確認して2段階認証のリカバリーコードを再発行する', {
+      body: { password: reqStr('現在のパスワード') },
+    }),
   ]),
 
   section('space', 'スペース', 'スペース設定、ユーザー、チーム、横断検索、ダッシュボード、ガントチャート。', [

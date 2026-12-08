@@ -9,7 +9,8 @@ import { ssoReady } from './sso.ts';
 import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
 
-const EMAIL = /^[^\s@]+@[^\s@]+$/;
+// Characters that let an address read as a URL or markup in a mail client (`a@evil.example/login`) are refused.
+const EMAIL = /^[^\s@/\\:?#<>"]+@[^\s@/\\:?#<>"]+$/;
 
 /** Sign-in accepts an email address or a user ID in one field, so an account's email must not look like a user ID. */
 export function validEmail(email: string | undefined): email is string {
@@ -79,6 +80,8 @@ export async function bootstrapResponse({
     space: space || { space_name: 'Tasklog Space', theme: DEFAULT_THEME, allow_signup: 1 },
     user: fullUser,
     needsSetup: !hasUser,
+    /** The deployment set SETUP_TOKEN, so creating the first account asks for it. */
+    setupTokenRequired: !hasUser && !!env.SETUP_TOKEN,
     ssoEnabled: !!sso,
     ssoProviderName: sso?.sso_provider_name || 'SSO',
     aiAvailable: aiAvailable(env, org),

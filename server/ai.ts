@@ -1,5 +1,22 @@
 import { error } from './http.ts';
+import { consumeRateLimit, rateLimitError } from './rate-limit.ts';
 import type { Env, OrgSettingsRow } from './types.ts';
+
+/** Questions one user may put to the AI in an hour, across chat, review and issue summaries. */
+export const AI_HOURLY_LIMIT = 60;
+/** The longest text the AI review takes, and the longest chat question. */
+export const AI_REVIEW_MAX_LENGTH = 50_000;
+export const AI_MESSAGE_MAX_LENGTH = 4_000;
+
+/**
+ * A 429 once `userId` has used the hour's AI requests, else null. Every request costs the organization's AI
+ * quota or its bill, so no one user can use it up for everyone.
+ */
+export async function spendAiRequest(db: D1Database, userId: number): Promise<Response | null> {
+  const verdict = await consumeRateLimit(db, { key: `ai:user:${userId}`, limit: AI_HOURLY_LIMIT, windowSec: 3600 });
+  if (verdict.allowed) return null;
+  return rateLimitError(verdict.retryAfterSec, `AIの利用は1時間に${AI_HOURLY_LIMIT}回までです。しばらく待ってから再試行してください。`);
+}
 
 /** Workers AI, AI Search and Chat Completions payloads; only the fields read below are relied on. */
 type AiJson = any;
@@ -38,12 +55,21 @@ export function aiAvailable(env: AiEnv, org: AiSettings | null): boolean {
 export interface AiRagContext {
   query: string;
   allowedProjectKeys: string[];
+  /**
+   * Storage keys of files in those projects the asker may not download (files of internal notes and internal
+   * wiki pages, for a guest). Their chunks are left out, as `requireAttachment` would refuse the file itself.
+   */
+  hiddenStorageKeys?: string[];
+}
+
+function chunkPath(chunk: AiJson): string {
+  return String(chunk?.filename || chunk?.file || chunk?.key || chunk?.source || '').trim();
 }
 
 function chunkProjectKey(chunk: AiJson): string {
   const metaKey = chunk?.metadata?.project_key ?? chunk?.metadata?.projectKey;
   if (typeof metaKey === 'string' && metaKey.trim()) return metaKey.trim().toUpperCase();
-  const path = String(chunk?.filename || chunk?.file || chunk?.key || chunk?.source || '').trim();
+  const path = chunkPath(chunk);
   const slash = path.indexOf('/');
   if (slash > 0) return path.slice(0, slash).toUpperCase();
   return '';
@@ -54,12 +80,15 @@ async function callWorkersAi(ai: Env['AI'], env: AiEnv, systemPrompt: string, us
   let ragSnippets = '';
   const query = rag ? rag.query.trim() : '';
   const allowed = new Set((rag?.allowedProjectKeys || []).map((k) => k.toUpperCase()));
+  const hidden = new Set(rag?.hiddenStorageKeys || []);
   if (env.AI_SEARCH && query && allowed.size > 0) {
     try {
       const searchRes = await env.AI_SEARCH.search({
         messages: [{ role: 'user', content: query.slice(0, 500) }],
       });
-      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter((chunk: AiJson) => allowed.has(chunkProjectKey(chunk)));
+      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter(
+        (chunk: AiJson) => allowed.has(chunkProjectKey(chunk)) && !hidden.has(chunkPath(chunk))
+      );
       if (chunks.length > 0) {
         ragSnippets =
           '\n\n[Cloudflare AI Search 関連ナレッジ]\n' +

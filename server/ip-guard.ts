@@ -89,6 +89,22 @@ export function ipAllowed(rules: readonly string[], clientIp: string): boolean {
 }
 
 /**
+ * The share of the address space one rate-limit bucket covers: an IPv4 address (also when written
+ * IPv4-mapped), or the /64 an IPv6 address is in. One IPv6 client normally holds a whole /64 and can send
+ * from any address in it, so a bucket per full address would give it a fresh limit for every request.
+ */
+export function rateLimitSubject(clientIp: string): string {
+  const range = parseRange(clientIp);
+  if (!range || range.prefix !== 128) return clientIp.trim().toLowerCase();
+  if ((range.value & maskOf(96)) === IPV4_MAPPED) {
+    const v4 = range.value & 0xffffffffn;
+    return [24n, 16n, 8n, 0n].map((shift) => String((v4 >> shift) & 0xffn)).join('.');
+  }
+  const groups = Array.from({ length: 4 }, (_, i) => ((range.value >> BigInt(112 - 16 * i)) & 0xffffn).toString(16));
+  return `${groups.join(':')}::/64`;
+}
+
+/**
  * Cloudflare sets `CF-Connecting-IP` on every request it forwards and overwrites a client-sent one.
  * Without it the request did not come through Cloudflare, which only happens on a local dev server.
  */

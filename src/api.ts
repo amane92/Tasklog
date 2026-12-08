@@ -22,6 +22,7 @@ export interface AppState {
   space: ApiData | null;
   user: ApiData | null;
   needsSetup: boolean;
+  setupTokenRequired: boolean;
   ssoEnabled: boolean;
   ssoProviderName: string;
   unreadNotifications: number;
@@ -41,6 +42,7 @@ export const state: AppState = {
   space: null,
   user: null,
   needsSetup: false,
+  setupTokenRequired: false,
   ssoEnabled: false,
   ssoProviderName: 'SSO',
   unreadNotifications: 0,

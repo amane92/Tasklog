@@ -99,6 +99,14 @@ async function renderAuthScreen(initialNotice = '') {
                   : `<input class="form-control" name="password" type="password" required minlength="${passwordMinLength}" autocomplete="new-password" placeholder="${passwordMinLength}文字以上" />`
               }
             </div>
+            ${
+              mode === 'register' && state.setupTokenRequired
+                ? `<div class="form-group">
+                    <label class="form-label">セットアップトークン *</label>
+                    <input class="form-control" name="setup_token" type="password" required autocomplete="off" />
+                  </div>`
+                : ''
+            }
             <button type="submit" class="btn btn-primary" style="width:100%;height:38px;font-size:14px;">
               ${mode === 'login' ? 'ログイン' : state.needsSetup ? '初期管理者アカウントを作成' : 'アカウントを作成'}
             </button>
@@ -116,7 +124,7 @@ async function renderAuthScreen(initialNotice = '') {
           ${
             state.needsSetup
               ? `<div class="auth-hint">
-                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。
+                  初回セットアップ: 最初に作成されたアカウントに管理者権限が付与されます。${state.setupTokenRequired ? 'デプロイ時に設定した SETUP_TOKEN を入力してください。' : ''}
                 </div>`
               : ''
           }
@@ -290,7 +298,9 @@ function renderResetPasswordScreen() {
     }
     try {
       await api('/api/auth/password-reset/confirm', { method: 'POST', body: { token, password: form.password.value } });
-      leave('パスワードを再設定しました。新しいパスワードでログインしてください。');
+      leave(
+        'パスワードを再設定しました。新しいパスワードでログインしてください。個人APIキーは無効になったため、必要なら発行し直してください。'
+      );
     } catch (err) {
       toast((err as ApiError).message, 'error');
     }
@@ -1583,6 +1593,7 @@ async function bootstrap() {
     state.space = me.space;
     state.user = me.user;
     state.needsSetup = me.needsSetup;
+    state.setupTokenRequired = !!me.setupTokenRequired;
     state.ssoEnabled = !!me.ssoEnabled;
     state.ssoProviderName = me.ssoProviderName || 'SSO';
     state.unreadNotifications = me.unreadNotifications || 0;

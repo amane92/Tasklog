@@ -1,6 +1,6 @@
 import type { CloudContext } from 'void';
 import { recordAuditLog } from './audit.ts';
-import { hashPassword, randomHex, sha256Hex } from './auth.ts';
+import { claimUnverifiedAccount, hashPassword, randomHex, sha256Hex } from './auth.ts';
 import { apiContext } from './context.ts';
 import { nowSql } from './http.ts';
 import { AVATAR_COLORS, deleteUserRow, validEmail } from './users.ts';
@@ -221,6 +221,8 @@ export async function updateUser(db: D1Database, user: ScimUser, changes: UserCh
     .bind(email || user.email, name, status, nowSql(), status, status, user.id)
     .run();
   if (deactivate) await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+  // The provider activating a self-registered account vouches for its address: what the registrant set up goes.
+  if (status === 'active' && user.status !== 'active') await claimUnverifiedAccount(db, user.id);
   if (status !== user.status) {
     const action = status === 'active' ? 'SCIMでユーザーを有効化' : 'SCIMでユーザーを無効化';
     await recordAuditLog(db, { action, category: 'user', target: email || user.email, request });

@@ -84,12 +84,33 @@ export function extractMentions(text: string | null | undefined): string[] {
   return [...new Set(matches)];
 }
 
+/** A spreadsheet opening the CSV runs a text cell that starts with one of these as a formula. */
+const FORMULA_START = /^[=+\-@\t\r]/;
+
 export function csvEscape(val: unknown): string {
-  const s = val == null ? '' : String(val);
+  let s = val == null ? '' : String(val);
+  if (typeof val !== 'number' && FORMULA_START.test(s)) s = `'${s}`;
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
+}
+
+/** A cell of a CSV that `csvEscape` wrote, with the `'` it put before a formula character taken off again. */
+export function csvUnguard(cell: string): string {
+  return cell.startsWith("'") && FORMULA_START.test(cell.slice(1)) ? cell.slice(1) : cell;
+}
+
+/**
+ * A `YYYY-MM-DD` calendar date in the years 1900–2999 as given, '' when no date is given,
+ * or null for anything else. Code that walks the days between two dates relies on the bound.
+ */
+export function calendarDate(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return '';
+  const s = String(value);
+  if (!/^(19|2\d)\d{2}-\d{2}-\d{2}$/.test(s)) return null;
+  const parsed = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === s ? s : null;
 }
 
 export function sanitizeProjectKey(raw: unknown): string {

@@ -69,9 +69,10 @@ export async function renderMfaEnrolment(container: HTMLElement, onDone: () => v
         </details>
       </li>
       <li>
-        <div class="mfa-step-title">認証アプリに表示された6桁の確認コードを入力する</div>
+        <div class="mfa-step-title">認証アプリに表示された6桁の確認コードと、ログインのパスワードを入力する</div>
         <form id="mfa-enable-form" class="mfa-code-form">
           <input class="form-control mfa-code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="123456" aria-label="確認コード" />
+          <input class="form-control" name="password" type="password" autocomplete="current-password" required placeholder="パスワード" aria-label="パスワード" />
           <button type="submit" class="btn btn-primary">2段階認証を有効にする</button>
           ${onCancel ? '<button type="button" class="btn" id="mfa-enrol-cancel">キャンセル</button>' : ''}
         </form>
@@ -82,7 +83,7 @@ export async function renderMfaEnrolment(container: HTMLElement, onDone: () => v
   form.onsubmit = async (e: SubmitEvent) => {
     e.preventDefault();
     try {
-      const res = await api('/api/users/me/mfa/enable', { method: 'POST', body: { code: form.code.value } });
+      const res = await api('/api/users/me/mfa/enable', { method: 'POST', body: { code: form.code.value, password: form.password.value } });
       toast('2段階認証を有効にしました');
       showRecoveryCodes(container, res.recovery_codes, onDone);
     } catch (err) {
@@ -215,7 +216,7 @@ export function renderPasswordTab(pane: HTMLElement, minLength: number): void {
         body: { current_password: form.current_password.value, password: form.password.value },
       });
       form.reset();
-      toast('パスワードを変更しました');
+      toast('パスワードを変更しました。他の端末のログインと個人APIキーは無効になりました');
     } catch (err) {
       showError(err);
     }

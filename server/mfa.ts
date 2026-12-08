@@ -1,5 +1,6 @@
 import { randomHex, requestSession, sha256Hex, sqlTime } from './auth.ts';
 import { error, safeJsonParse } from './http.ts';
+import { isRateLimited, refundRateLimits, reserveRateLimits } from './rate-limit.ts';
 import { matchTotp } from './totp.ts';
 import type { UserRow } from './types.ts';
 
@@ -94,7 +95,14 @@ const CHALLENGE_MAX_FAILURES = 5;
 /** Wrong codes one user may enter across all challenges within the window before sign-in pauses. */
 const USER_FAILURE_LIMIT = 10;
 const USER_FAILURE_WINDOW_MS = 15 * 60 * 1000;
-export const MFA_PAUSED_MESSAGE = '確認コードの誤りが続いたため、15分ほど待ってからもう一度ログインしてください。';
+/**
+ * Wrong codes one user may enter in a day. Unlike the count above, it does not go away with the challenges, so
+ * someone who knows the password cannot keep guessing at 10 codes every 15 minutes for months.
+ */
+const USER_DAILY_FAILURE_LIMIT = 30;
+const USER_DAILY_WINDOW_SEC = 24 * 60 * 60;
+const dailyFailureKey = (userId: number) => `mfa:fail-day:${userId}`;
+export const MFA_PAUSED_MESSAGE = '確認コードの誤りが続いたため、しばらく待ってからもう一度ログインしてください。';
 
 export interface MfaChallenge {
   id: number;
@@ -107,6 +115,7 @@ export interface MfaChallenge {
  * sign-in pauses: opening many challenges first does not buy more guesses.
  */
 async function mfaPaused(db: D1Database, userId: number): Promise<boolean> {
+  if (!(await isRateLimited(db, dailyFailureKey(userId), USER_DAILY_FAILURE_LIMIT)).allowed) return true;
   const windowStart = sqlTime(Date.now() - USER_FAILURE_WINDOW_MS);
   await db.prepare('DELETE FROM mfa_challenges WHERE created_at <= ?').bind(windowStart).run();
   const recent = await db
@@ -148,6 +157,10 @@ export async function reserveMfaAttempt(db: D1Database, token: unknown): Promise
     .bind(await sha256Hex(token), nowStr)
     .first<MfaChallenge>();
   if (!lookup) return { ok: false, reason: 'invalid' };
+  const daily = await reserveRateLimits(db, [
+    { key: dailyFailureKey(lookup.user_id), limit: USER_DAILY_FAILURE_LIMIT, windowSec: USER_DAILY_WINDOW_SEC },
+  ]);
+  if (!daily.allowed) return { ok: false, reason: 'locked' };
 
   await db.prepare('DELETE FROM mfa_challenges WHERE created_at <= ?').bind(windowStart).run();
   const claimed = await db
@@ -164,6 +177,7 @@ export async function reserveMfaAttempt(db: D1Database, token: unknown): Promise
     .first<MfaChallenge>();
 
   if (!claimed) {
+    await refundRateLimits(db, [dailyFailureKey(lookup.user_id)]);
     return (await mfaPaused(db, lookup.user_id)) ? { ok: false, reason: 'locked' } : { ok: false, reason: 'invalid' };
   }
   return {
@@ -176,5 +190,6 @@ export async function reserveMfaAttempt(db: D1Database, token: unknown): Promise
 /** Uses a challenge up after a valid code, removing the pre-reserved attempt count. */
 export async function consumeMfaChallenge(db: D1Database, challenge: MfaChallenge): Promise<boolean> {
   const res = await db.prepare('DELETE FROM mfa_challenges WHERE id = ?').bind(challenge.id).run();
+  if (res.meta.changes > 0) await refundRateLimits(db, [dailyFailureKey(challenge.user_id)]);
   return res.meta.changes > 0;
 }

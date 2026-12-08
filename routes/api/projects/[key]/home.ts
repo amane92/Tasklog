@@ -1,6 +1,6 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
-import { buildActivityTypeClause } from '#server/dashboard.ts';
+import { ACTIVITY_INTERNAL_SQL, buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
 import { json, safeJsonParse } from '#server/http.ts';
 import { isGuestRole, requireProject } from '#server/projects.ts';
@@ -24,6 +24,8 @@ type Burndown = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The longest span the burndown walks, day by day, back from its last day. */
+const MAX_BURNDOWN_DAYS = 730;
 
 /**
  * The burndown of the milestone in progress: the first one with a start and a release date that is not over,
@@ -40,7 +42,8 @@ type IssueStatAggRow = {
 async function buildBurndown(
   db: D1Database,
   statuses: Pick<StatusRow, 'id' | 'name' | 'color' | 'is_closed'>[],
-  milestones: MilestoneStat[]
+  milestones: MilestoneStat[],
+  guest: boolean
 ): Promise<Burndown | null> {
   const today = new Date().toISOString().slice(0, 10);
   const dated = milestones.filter((m) => m.start_date && m.release_due_date && m.start_date <= m.release_due_date);
@@ -59,7 +62,7 @@ async function buildBurndown(
   const { results: logs } = await db
     .prepare(
       `SELECT issue_id, created_at, change_log_json FROM issue_comments
-       WHERE issue_id IN (SELECT value FROM json_each(?)) AND change_log_json LIKE '%"status_id"%'
+       WHERE issue_id IN (SELECT value FROM json_each(?)) AND change_log_json LIKE '%"status_id"%' ${guest ? 'AND is_internal = 0' : ''}
        ORDER BY created_at ASC, id ASC`
     )
     .bind(JSON.stringify(issues.map((i) => i.id)))
@@ -80,7 +83,10 @@ async function buildBurndown(
 
   const series: Burndown['series'] = [];
   const last = milestone.release_due_date! < today ? milestone.release_due_date! : today;
-  for (let t = Date.parse(milestone.start_date!); t <= Date.parse(last); t += DAY_MS) {
+  // Dates stored before they were checked can be any string Date.parse accepts, such as year -100000.
+  const end = Date.parse(last);
+  const start = Math.max(Date.parse(milestone.start_date!), end - MAX_BURNDOWN_DAYS * DAY_MS);
+  for (let t = start; t <= end; t += DAY_MS) {
     const day = new Date(t).toISOString().slice(0, 10);
     let remaining = 0;
     for (const issue of issues) {
@@ -106,7 +112,9 @@ export const GET = defineHandler(async (c) => {
   const guestActJoin = guest
     ? 'LEFT JOIN issue_comments cm_vis ON cm_vis.id = a.comment_id LEFT JOIN wikis w_vis ON w_vis.id = a.wiki_id'
     : '';
-  const guestActWhere = guest ? 'AND COALESCE(cm_vis.is_internal, 0) = 0 AND COALESCE(w_vis.is_internal, 0) = 0' : '';
+  const guestActWhere = guest
+    ? `AND COALESCE(cm_vis.is_internal, 0) = 0 AND COALESCE(w_vis.is_internal, 0) = 0 AND ${ACTIVITY_INTERNAL_SQL} = 0`
+    : '';
 
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);
@@ -195,7 +203,7 @@ export const GET = defineHandler(async (c) => {
     return { ...cat, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
   });
 
-  const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList) : null;
+  const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList, guest) : null;
 
   return json({
     project,

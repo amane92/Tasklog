@@ -1,6 +1,6 @@
 import { sqlTime } from './auth.ts';
 import { error } from './http.ts';
-import { getClientIp } from './ip-guard.ts';
+import { getClientIp, rateLimitSubject } from './ip-guard.ts';
 
 export interface RateLimitRule {
   key: string;
@@ -75,6 +75,50 @@ export async function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowM
   };
 }
 
+/**
+ * Counts one attempt in every bucket before the attempt is checked, in one batch, and reports whether all of
+ * them are still within their limit. Parallel requests each see the count the ones before them left, so a
+ * burst cannot pass a check made before any failure is recorded. Give the attempt back with
+ * `refundRateLimits` when it should not count, such as a successful sign-in.
+ */
+export async function reserveRateLimits(db: D1Database, rules: RateLimitRule[], nowMs = Date.now()): Promise<RateLimitVerdict> {
+  const nowStr = sqlTime(nowMs);
+  const results = await db.batch(
+    rules.map((rule) => {
+      const nextReset = sqlTime(nowMs + rule.windowSec * 1000);
+      return db
+        .prepare(
+          `INSERT INTO rate_limits (bucket_key, count, reset_at)
+           VALUES (?, 1, ?)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
+             reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
+           RETURNING count, reset_at`
+        )
+        .bind(rule.key, nextReset, nowStr, nowStr, nextReset);
+    })
+  );
+  let verdict: RateLimitVerdict = { allowed: true, count: 0, remaining: Infinity, retryAfterSec: 0 };
+  rules.forEach((rule, i) => {
+    const row = results[i].results[0] as RateLimitRow | undefined;
+    const count = row?.count ?? 1;
+    const remaining = Math.max(0, rule.limit - count);
+    if (count > rule.limit) {
+      const retryAfterSec = secondsUntil(row?.reset_at ?? sqlTime(nowMs + rule.windowSec * 1000), nowMs);
+      if (verdict.allowed || retryAfterSec > verdict.retryAfterSec) verdict = { allowed: false, count, remaining: 0, retryAfterSec };
+    } else if (verdict.allowed && remaining < verdict.remaining) {
+      verdict = { allowed: true, count, remaining, retryAfterSec: 0 };
+    }
+  });
+  return verdict;
+}
+
+/** Gives back one attempt counted by `reserveRateLimits` in each bucket. */
+export async function refundRateLimits(db: D1Database, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  await db.batch(keys.map((key) => db.prepare('UPDATE rate_limits SET count = MAX(count - 1, 0) WHERE bucket_key = ?').bind(key)));
+}
+
 /** Clears one or more buckets (for example after a successful sign-in). */
 export async function clearRateLimits(db: D1Database, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
@@ -94,7 +138,7 @@ export function rateLimitError(retryAfterSec: number, message?: string): Respons
   return error(text, 429, 'RATE_LIMITED', { 'Retry-After': String(wait) });
 }
 
-/** Extracts a normalized client IP key for rate-limit buckets. */
+/** The client's share of the address space as a rate-limit bucket key: its IPv4 address, or its IPv6 /64. */
 export function clientRateKey(request: Request): string {
-  return getClientIp(request).toLowerCase();
+  return rateLimitSubject(getClientIp(request));
 }

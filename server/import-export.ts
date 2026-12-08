@@ -1,5 +1,6 @@
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
-import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
+import { calendarDate, isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
+import { parseBoolFlag } from './projects.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
 import { DEFAULT_THEME, isThemeId } from './themes.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
@@ -73,10 +74,14 @@ export async function linkBundleUsers(
   const existingUserIds = new Set<string>();
   const loadStmts: D1PreparedStatement[] = [];
   if (choiceIds.size > 0 || lookupEmails.size > 0) {
+    // Only space admins may see accounts that are not active (pending signups, invited, suspended); linking one
+    // into a new project would show its name and email to the importer.
+    const statusFilter = importer.role === 'admin' ? '' : "AND status = 'active'";
     loadStmts.push(
       db
         .prepare(
-          'SELECT id, LOWER(email) AS email FROM users WHERE id IN (SELECT value FROM json_each(?)) OR LOWER(email) IN (SELECT value FROM json_each(?))'
+          `SELECT id, LOWER(email) AS email FROM users
+             WHERE (id IN (SELECT value FROM json_each(?)) OR LOWER(email) IN (SELECT value FROM json_each(?))) ${statusFilter}`
         )
         .bind(JSON.stringify([...choiceIds]), JSON.stringify([...lookupEmails]))
     );
@@ -159,6 +164,13 @@ async function usersByUniqueName(db: D1Database): Promise<Map<string, number>> {
   }
   for (const name of shared) byName.delete(name);
   return byName;
+}
+
+/** A bundle's hours as a number. The issues table is not STRICT, so anything else would be stored as text. */
+function importedHours(value: unknown): number | null {
+  if (value === '' || value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 export async function importTasklogBundle(
@@ -277,7 +289,7 @@ export async function importTasklogBundle(
     (m: { name: string; description?: string; start_date?: string; release_due_date?: string }) =>
       db
         .prepare('INSERT INTO milestones (project_id, name, description, start_date, release_due_date) VALUES (?, ?, ?, ?, ?)')
-        .bind(projectId, m.name, m.description || '', m.start_date || '', m.release_due_date || ''),
+        .bind(projectId, m.name, m.description || '', calendarDate(m.start_date) ?? '', calendarDate(m.release_due_date) ?? ''),
     (m) => m.name
   );
   const getCustomFieldMap = stageGroup(
@@ -359,8 +371,8 @@ export async function importTasklogBundle(
               linked(item.assignee_ref) ?? null,
               String(item.start_date || ''),
               String(item.due_date || ''),
-              item.estimated_hours ?? null,
-              item.actual_hours ?? null,
+              importedHours(item.estimated_hours),
+              importedHours(item.actual_hours),
               [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
               customFieldValues(item.custom_fields),
               creatorId,
@@ -387,9 +399,17 @@ export async function importTasklogBundle(
       followUpStmts.push(
         db
           .prepare(
-            'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+            'INSERT INTO issue_comments (issue_id, content, change_log_json, is_internal, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
           )
-          .bind(newIssueId, String(cm.content || ''), JSON.stringify(changeLog), authorId, cm.created_at || now, cm.created_at || now)
+          .bind(
+            newIssueId,
+            String(cm.content || ''),
+            JSON.stringify(changeLog),
+            parseBoolFlag(cm.is_internal) ? 1 : 0,
+            authorId,
+            cm.created_at || now,
+            cm.created_at || now
+          )
       );
       importedComments++;
     }
@@ -413,13 +433,14 @@ export async function importTasklogBundle(
     const wikiStmts = wikiItems.map((w: RequestBody) =>
       db
         .prepare(
-          'INSERT OR IGNORE INTO wikis (project_id, name, content, tags_json, version, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)'
+          'INSERT OR IGNORE INTO wikis (project_id, name, content, tags_json, is_internal, version, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)'
         )
         .bind(
           projectId,
           String(w.name),
           String(w.content || ''),
           JSON.stringify(Array.isArray(w.tags) ? w.tags : []),
+          parseBoolFlag(w.is_internal) ? 1 : 0,
           userId,
           userId,
           w.created_at || now,

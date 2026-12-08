@@ -995,6 +995,9 @@ describe('Tasklog API', () => {
         ['バグ', '処理中', 2, memberId, 'バックエンド', 'v1.0', '2026-12-24']
       );
       assert.equal(stored.creator_name, '管理者 太郎');
+      // A tool call is audited as the route it reaches, like the same request through the REST API.
+      const audited = (await req('/api/org/audit-logs?limit=200')).data.logs as { action: string; target: string }[];
+      assert.ok(audited.some((log) => log.action === '課題を追加' && log.target.includes(key)));
 
       // The member's key makes the member the author: the tool acts as whoever calls the endpoint.
       const commented = await callTool(

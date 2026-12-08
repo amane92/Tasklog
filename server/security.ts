@@ -75,7 +75,12 @@ function isCsrfExemptPath(pathname: string): boolean {
   );
 }
 
+/**
+ * True when the request is authenticated by an API key or token and not by the session cookie. A request that
+ * carries the session cookie is signed in by it whatever else it presents, so it always gets the CSRF checks.
+ */
 function hasNonCookieAuth(request: Request): boolean {
+  if (/(?:^|;)\s*tasklog_session=/.test(request.headers.get('Cookie') ?? '')) return false;
   const url = new URL(request.url);
   return Boolean(request.headers.get('X-API-Key') || request.headers.get('Authorization') || url.searchParams.get('apiKey'));
 }
@@ -117,8 +122,9 @@ async function enforceCsrf(c: Context, next: () => Promise<unknown>): Promise<Re
   const request = c.req.raw;
   if (SAFE_METHODS.has(request.method)) return invokeNext(next);
 
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith('/api/') || isCsrfExemptPath(url.pathname) || hasNonCookieAuth(request)) {
+  // The path the router matches (`/%61pi/...` is `/api/...` to it), so no spelling of a route skips the check.
+  const pathname = c.req.path;
+  if (!pathname.startsWith('/api/') || isCsrfExemptPath(pathname) || hasNonCookieAuth(request)) {
     return invokeNext(next);
   }
 
@@ -207,7 +213,9 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
 
   const request = c.req.raw;
   const url = new URL(request.url);
-  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(url.pathname) ? honoAttachmentHeaders : honoSecureHeaders;
+  // Gates test the path the router matches, which has percent-encoded characters decoded.
+  const pathname = c.req.path;
+  const headersMiddleware = ATTACHMENT_DOWNLOAD_RE.test(pathname) ? honoAttachmentHeaders : honoSecureHeaders;
   const outcome = { shortCircuited: false };
 
   const runProtected = async () => {
@@ -217,8 +225,8 @@ export async function applyEdgeSecurity(c: Context, next: () => Promise<unknown>
       return;
     }
     const res = await enforceCsrf(c, async () => {
-      if (!SAFE_METHODS.has(request.method) && url.pathname.startsWith('/api/')) {
-        return enforceBodyLimit(c, url.pathname, next);
+      if (!SAFE_METHODS.has(request.method) && pathname.startsWith('/api/')) {
+        return enforceBodyLimit(c, pathname, next);
       }
       return invokeNext(next);
     });

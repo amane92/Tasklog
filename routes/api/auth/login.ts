@@ -1,15 +1,24 @@
 import { defineHandler } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
-import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, verifyPassword } from '#server/auth.ts';
+import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, verifyPasswordOrDummy } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { issueMfaChallenge, MFA_PAUSED_MESSAGE, mfaState } from '#server/mfa.ts';
-import { clearRateLimits, clientRateKey, consumeRateLimit, isRateLimited, rateLimitError } from '#server/rate-limit.ts';
+import { clearRateLimits, clientRateKey, rateLimitError, refundRateLimits, reserveRateLimits } from '#server/rate-limit.ts';
 import type { UserRow } from '#server/types.ts';
 
 const LOGIN_WINDOW_SEC = 900;
 const LOGIN_IP_LIMIT = 30;
 const LOGIN_ACCOUNT_LIMIT = 10;
+/**
+ * Failures one account may take in an hour from all addresses together. The per-address limits alone let
+ * someone with many addresses guess without end; this one is high enough that a person who mistypes is never
+ * stopped by it.
+ */
+const LOGIN_ACCOUNT_GLOBAL_LIMIT = 100;
+const LOGIN_ACCOUNT_GLOBAL_WINDOW_SEC = 3600;
+/** The longest email address is 254 characters; anything longer is refused before it is stored or counted. */
+const MAX_LOGIN_LENGTH = 254;
 const LOGIN_RATE_LIMITED_MSG = 'ログイン試行が多すぎます。しばらく待ってから再試行してください。';
 
 /**
@@ -26,23 +35,30 @@ export const POST = defineHandler(async (c) => {
     .toLowerCase();
   const password = String(body.password || '');
   if (!login || !password) return error('メールアドレスとパスワードを入力してください', 400);
+  if (login.length > MAX_LOGIN_LENGTH) return error('メールアドレスまたはパスワードが正しくありません', 401);
 
   const ip = clientRateKey(request);
   const ipKey = `login:ip:${ip}`;
   const acctKey = `login:acct:${ip}:${login}`;
-  const ipCheck = await isRateLimited(env.DB, ipKey, LOGIN_IP_LIMIT);
-  if (!ipCheck.allowed) return rateLimitError(ipCheck.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
-  const acctCheck = await isRateLimited(env.DB, acctKey, LOGIN_ACCOUNT_LIMIT);
-  if (!acctCheck.allowed) return rateLimitError(acctCheck.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
+  const acctGlobalKey = `login:acct-all:${login}`;
+  // The attempt is counted before the password is checked, so parallel guesses cannot all slip under the limit.
+  const verdict = await reserveRateLimits(env.DB, [
+    { key: ipKey, limit: LOGIN_IP_LIMIT, windowSec: LOGIN_WINDOW_SEC },
+    { key: acctKey, limit: LOGIN_ACCOUNT_LIMIT, windowSec: LOGIN_WINDOW_SEC },
+    { key: acctGlobalKey, limit: LOGIN_ACCOUNT_GLOBAL_LIMIT, windowSec: LOGIN_ACCOUNT_GLOBAL_WINDOW_SEC },
+  ]);
+  if (!verdict.allowed) return rateLimitError(verdict.retryAfterSec, LOGIN_RATE_LIMITED_MSG);
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(user_id) = ?').bind(login, login).first<UserRow>();
-  if (!row || !(await verifyPassword(password, row.password_hash))) {
-    await consumeRateLimit(env.DB, { key: ipKey, limit: LOGIN_IP_LIMIT, windowSec: LOGIN_WINDOW_SEC });
-    await consumeRateLimit(env.DB, { key: acctKey, limit: LOGIN_ACCOUNT_LIMIT, windowSec: LOGIN_WINDOW_SEC });
+  // An unknown account costs the same hashing as a known one, so the response time does not tell them apart.
+  const passwordOk = await verifyPasswordOrDummy(password, row?.password_hash);
+  if (!row || !passwordOk) {
     await recordAuditLog(env.DB, { user: row, action: 'ログイン失敗', category: 'auth', target: login, request });
     return error('メールアドレスまたはパスワードが正しくありません', 401);
   }
-  await clearRateLimits(env.DB, [acctKey]);
+  // A correct password is not a failed guess: the address gets its attempt back and the account's counts restart.
+  await refundRateLimits(env.DB, [ipKey]);
+  await clearRateLimits(env.DB, [acctKey, acctGlobalKey]);
   if (row.status === 'pending') {
     return error('スペース管理者の承認待ちのため、まだログインできません。', 403, 'PENDING_APPROVAL');
   }

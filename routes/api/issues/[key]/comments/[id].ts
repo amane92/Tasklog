@@ -1,6 +1,7 @@
 import type { CloudContext } from 'void';
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { markNoteAttachmentsInternal } from '#server/files.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
 import { requireIssue } from '#server/issues.ts';
 import { reindexIssue } from '#server/jp-search.ts';
@@ -35,9 +36,12 @@ export const PATCH = defineHandler(async (c) => {
   const { denied, comment } = await requireOwnComment(c);
   if (denied) return denied;
   const body = await parseBody(request);
-  await env.DB.prepare('UPDATE issue_comments SET content = ?, updated_at = ? WHERE id = ?')
-    .bind(String(body.content || ''), nowSql(), comment.id)
-    .run();
+  const content = String(body.content || '');
+  await env.DB.prepare('UPDATE issue_comments SET content = ?, updated_at = ? WHERE id = ?').bind(content, nowSql(), comment.id).run();
+  if (comment.is_internal === 1) {
+    const issue = await env.DB.prepare('SELECT project_id FROM issues WHERE id = ?').bind(comment.issue_id).first<{ project_id: number }>();
+    if (issue) await markNoteAttachmentsInternal(env.DB, issue.project_id, comment.issue_id, content);
+  }
   await reindexIssue(env.DB, comment.issue_id);
   return json({ ok: true });
 });

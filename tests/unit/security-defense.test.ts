@@ -205,6 +205,31 @@ describe('Layer 1 security headers and edge defense', () => {
       body: { summary: 'api key issue' },
     });
     assert.equal(keyRes.status, 201);
+
+    // A made-up ?apiKey= does not authenticate the request (the cookie does), so it does not skip the checks either.
+    const smuggled = await app.request('/api/projects/TASK/issues?apiKey=anything', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'https://sibling.tasklog.example.com', 'Sec-Fetch-Site': 'same-site' },
+      body: { summary: 'csrf through apiKey' },
+    });
+    assert.deepEqual([smuggled.status, smuggled.data.error?.code], [403, 'CSRF_REJECTED']);
+  });
+
+  it('gates an API path however its characters are percent-encoded', async () => {
+    const { app, sqlite } = await createSecurityHarness('https://tasklog.example.com');
+    sqlite.prepare('UPDATE org_settings SET ip_restriction_enabled = 1, allowed_ips_json = ? WHERE id = 1').run('["203.0.113.0/24"]');
+    const encoded = await app.request('/%61pi/auth/login', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.1' },
+      body: { email: 'admin@tasklog.example', password: PASSWORD },
+    });
+    assert.deepEqual([encoded.status, encoded.data.error?.code], [403, 'IP_NOT_ALLOWED']);
+    const crossSite = await app.request('/%61pi/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.5', Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: { email: 'x@example.com', name: 'x', password: PASSWORD },
+    });
+    assert.deepEqual([crossSite.status, crossSite.data.error?.code], [403, 'CSRF_REJECTED']);
   });
 
   it('enforces the 2MB body limit on standard API routes', async () => {

@@ -237,3 +237,27 @@ describe('SCIM 2.0 provisioning', () => {
     assert.equal((sqlite.prepare('SELECT status FROM users WHERE id = ?').get(adminId) as { status: string }).status, 'active');
   });
 });
+
+describe('a self-registered account the identity provider takes over', () => {
+  it('loses the password, sessions and keys whoever registered the address set, once SCIM activates it', async () => {
+    const { app, sqlite, scim } = await scimApp();
+    const satoId = userIdOf(sqlite, 'sato');
+    // As if someone else had registered sato's address and was waiting for approval.
+    sqlite.prepare("UPDATE users SET status = 'pending', email_verified = 0 WHERE id = ?").run(satoId);
+    sessionCookieFor(sqlite, satoId);
+    seededApiKey(sqlite, 'sato');
+
+    const activated = await scim(`/${satoId}`, 'PATCH', {
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+      Operations: [{ op: 'replace', value: { active: true } }],
+    });
+    assert.equal(activated.status, 200);
+    const row = sqlite.prepare('SELECT status, password_hash, email_verified FROM users WHERE id = ?').get(satoId);
+    assert.deepEqual({ ...(row as object) }, { status: 'active', password_hash: '', email_verified: 1 });
+    const count = (table: string) =>
+      (sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(satoId) as { n: number }).n;
+    assert.deepEqual([count('sessions'), count('api_keys')], [0, 0]);
+    const login = await app.request('/api/auth/login', { method: 'POST', body: { email: 'sato@tasklog.example', password: PASSWORD } });
+    assert.equal(login.status, 401);
+  });
+});

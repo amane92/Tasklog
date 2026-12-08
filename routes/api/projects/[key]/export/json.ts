@@ -29,7 +29,7 @@ type ExportedIssue = Pick<
   parent_issue_key: string | null;
 };
 
-type ExportedComment = Pick<IssueCommentRow, 'content' | 'change_log_json' | 'created_by' | 'created_at'> & {
+type ExportedComment = Pick<IssueCommentRow, 'content' | 'change_log_json' | 'is_internal' | 'created_by' | 'created_at'> & {
   issue_key: string;
   author_name: string | null;
 };
@@ -64,16 +64,16 @@ export const GET = defineHandler(async (c) => {
          WHERE i.project_id = ? ORDER BY i.key_id ASC`
     ).bind(project.id),
     env.DB.prepare(
-      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.created_by, cm.created_at,
+      `SELECT i.issue_key, cm.content, cm.change_log_json, cm.is_internal, cm.created_by, cm.created_at,
               COALESCE(NULLIF(cm.guest_author_name, ''), u.name) as author_name
          FROM issue_comments cm
          JOIN issues i ON i.id = cm.issue_id
          LEFT JOIN users u ON u.id = cm.created_by
          WHERE i.project_id = ? ${cmInternalFilter} ORDER BY cm.created_at ASC`
     ).bind(project.id),
-    env.DB.prepare(`SELECT name, content, tags_json, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`).bind(
-      project.id
-    ),
+    env.DB.prepare(
+      `SELECT name, content, tags_json, is_internal, created_at, updated_at FROM wikis WHERE project_id = ? ${wikiInternalFilter}`
+    ).bind(project.id),
     env.DB.prepare('SELECT user_id FROM project_members WHERE project_id = ?').bind(project.id),
     env.DB.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare(
@@ -107,12 +107,24 @@ export const GET = defineHandler(async (c) => {
 
   const ref = (id: number | null) => (id === null ? null : String(id));
   const commentsByIssue: Partial<
-    Record<string, { content: string; change_log: unknown[]; author: string | null; author_ref: string | null; created_at: string }[]>
+    Record<
+      string,
+      {
+        content: string;
+        change_log: unknown[];
+        is_internal: number;
+        author: string | null;
+        author_ref: string | null;
+        created_at: string;
+      }[]
+    >
   > = {};
   for (const c of comments.results as ExportedComment[]) {
     (commentsByIssue[c.issue_key] ??= []).push({
       content: c.content,
       change_log: safeJsonParse(c.change_log_json, []),
+      // Kept so the import hides the note from guests again.
+      is_internal: c.is_internal,
       author: c.author_name,
       author_ref: ref(c.created_by),
       created_at: c.created_at,
@@ -165,10 +177,11 @@ export const GET = defineHandler(async (c) => {
       created_by_ref: ref(created_by),
       comments: commentsByIssue[i.issue_key] || [],
     })),
-    wikis: (wikis.results as Pick<WikiRow, 'name' | 'content' | 'tags_json' | 'created_at' | 'updated_at'>[]).map((w) => ({
+    wikis: (wikis.results as Pick<WikiRow, 'name' | 'content' | 'tags_json' | 'is_internal' | 'created_at' | 'updated_at'>[]).map((w) => ({
       name: w.name,
       content: w.content,
       tags: safeJsonParse(w.tags_json, []),
+      is_internal: w.is_internal,
       created_at: w.created_at,
       updated_at: w.updated_at,
     })),

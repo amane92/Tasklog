@@ -1,11 +1,22 @@
 import { defineHandler } from 'void';
 import { parseByteRange } from '#server/byte-range.ts';
 import { apiContext } from '#server/context.ts';
-import { attachmentContentType, requireAttachment } from '#server/files.ts';
+import { attachmentContentType, mediaTypeEssence, requireAttachment } from '#server/files.ts';
 import { error } from '#server/http.ts';
 
 /** Types a browser shows from the app's own origin without running anything the uploader wrote. */
 const SHOWN_INLINE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain|(audio|video)\/[\w.+-]+)$/;
+
+/**
+ * The type the response declares. A type that is neither shown inline nor an image goes out as
+ * `application/octet-stream`: with `nosniff`, a browser then refuses to run the file through
+ * `<script src>` or `<link rel=stylesheet>`, so an upload declared as JavaScript cannot act as a script
+ * of this origin. Images keep their type so `<img>` still renders SVG thumbnails, which run no script there.
+ */
+function servedType(type: string): string {
+  const essence = mediaTypeEssence(type);
+  return SHOWN_INLINE.test(essence) || essence.startsWith('image/') ? type : 'application/octet-stream';
+}
 
 const MISSING_IN_STORAGE = 'ストレージ上にファイルが見つかりません';
 
@@ -16,9 +27,8 @@ export const GET = defineHandler(async (c) => {
   if (denied) return denied;
   if (att.is_folder) return error('ファイルが見つかりません', 404);
 
-  const contentType = attachmentContentType(att.content_type, att.filename);
-  const inline =
-    new URL(c.req.url).searchParams.get('download') !== '1' && SHOWN_INLINE.test(contentType.split(';')[0].trim().toLowerCase());
+  const contentType = servedType(attachmentContentType(att.content_type, att.filename));
+  const inline = new URL(c.req.url).searchParams.get('download') !== '1' && SHOWN_INLINE.test(mediaTypeEssence(contentType));
   const headers = new Headers();
   headers.set('Content-Type', contentType);
   headers.set('X-Content-Type-Options', 'nosniff');

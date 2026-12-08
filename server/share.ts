@@ -225,7 +225,10 @@ function shareNotFound(): Response {
 }
 
 function validateAuthorName(raw: unknown): { value: string; problem: null } | { value: null; problem: Response } {
-  const authorName = String(raw || '').trim();
+  // A name is one line: control characters (a line break) become spaces.
+  const authorName = String(raw || '')
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
   if (!authorName) return { value: null, problem: error('お名前を入力してください', 400, 'INVALID_INPUT') };
   if (authorName.length > AUTHOR_NAME_MAX) {
     return { value: null, problem: error(`お名前は${AUTHOR_NAME_MAX}文字以内で入力してください`, 400, 'INVALID_INPUT') };

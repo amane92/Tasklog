@@ -20,6 +20,10 @@ import { dispatchProjectWebhooks } from './webhooks.ts';
 export const RECURRING_FREQUENCIES: readonly RecurringFrequency[] = ['daily', 'weekly', 'monthly'];
 export const DEFAULT_RECURRING_TIMEZONE = 'Asia/Tokyo';
 export const MAX_RECURRING_PER_TICK = 50;
+/** Rules of one project a tick runs at most. */
+export const MAX_RECURRING_PER_PROJECT_TICK = 10;
+/** Rules one project can have. */
+export const MAX_RECURRING_RULES_PER_PROJECT = 100;
 
 const VALID_PRIORITIES = new Set([2, 3, 4]);
 const JA_WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'] as const;
@@ -520,7 +524,8 @@ async function createIssueFromRule(
     needTypeIdx !== -1 ? ((initRes[needTypeIdx].results[0] as Pick<IssueTypeRow, 'id'> | undefined)?.id ?? null) : rule.issue_type_id;
 
   const issueKey = `${project.project_key}-${nextSeq}`;
-  const actorId = options.actor?.id ?? rule.created_by ?? null;
+  // The issue speaks in the words of whoever last wrote the rule.
+  const actorId = options.actor?.id ?? rule.updated_by ?? rule.created_by ?? null;
 
   const created = (await db
     .prepare(
@@ -676,16 +681,21 @@ export async function runDueRecurringIssues(
 
   const { results: dueRules } = await db
     .prepare(
-      `SELECT r.*, p.project_key
-         FROM recurring_issues r
-         JOIN projects p ON p.id = r.project_id
-        WHERE r.active = 1
-          AND r.next_run_at <= ?
-          AND p.archived = 0
-        ORDER BY r.next_run_at ASC, r.id ASC
+      // At most MAX_RECURRING_PER_PROJECT_TICK rules of one project per tick, so no project's backlog holds up the others.
+      `SELECT * FROM (
+         SELECT r.*, p.project_key,
+                ROW_NUMBER() OVER (PARTITION BY r.project_id ORDER BY r.next_run_at ASC, r.id ASC) AS project_rank
+           FROM recurring_issues r
+           JOIN projects p ON p.id = r.project_id
+          WHERE r.active = 1
+            AND r.next_run_at <= ?
+            AND p.archived = 0
+       )
+        WHERE project_rank <= ?
+        ORDER BY next_run_at ASC, id ASC
         LIMIT ?`
     )
-    .bind(nowStr, limit)
+    .bind(nowStr, MAX_RECURRING_PER_PROJECT_TICK, limit)
     .all<RecurringIssueRow & { project_key: string }>();
 
   const result: RecurringTickResult = {

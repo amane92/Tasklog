@@ -65,6 +65,23 @@ function restrictMediaToOwnOrigin(root: DocumentFragment) {
   });
 }
 
+/**
+ * Removes everything that would fetch an image from another origin as soon as the HTML is shown: `<img>`
+ * outside this origin, `srcset`, `<picture>`, SVG (`<image>`, `<feImage>`, `<use>`) and the `background`
+ * attribute. Used for model output, where a prompt injection could put data into such a URL.
+ */
+function blockExternalImages(root: DocumentFragment) {
+  root.querySelectorAll('svg, picture').forEach((el) => el.remove());
+  root.querySelectorAll('[srcset], [background]').forEach((el) => {
+    el.removeAttribute('srcset');
+    el.removeAttribute('background');
+  });
+  root.querySelectorAll('img').forEach((img) => {
+    const src = (img.getAttribute('src') || '').trim();
+    if (!isSameOriginPath(src) && !/^data:image\/[a-z0-9.+-]+;/i.test(src)) img.remove();
+  });
+}
+
 function renderInnerMarkdown(text: string, allowExternalImages: boolean, dom: MarkdownDom | null): string {
   let html = marked.parse(text) as string;
   // Auto-link issue keys (e.g. TASK-12) and @mentions in text outside of HTML tags/attributes. Whole
@@ -84,14 +101,7 @@ function renderInnerMarkdown(text: string, allowExternalImages: boolean, dom: Ma
     const nav = el.getAttribute('data-nav') || '';
     if (!nav.startsWith('/') || nav.startsWith('//')) el.removeAttribute('data-nav');
   });
-  if (!allowExternalImages) {
-    tpl.content.querySelectorAll('img').forEach((img) => {
-      const src = (img.getAttribute('src') || '').trim();
-      if (!src.startsWith('/') && !/^data:image\/[a-z0-9.+-]+;/i.test(src)) {
-        img.remove();
-      }
-    });
-  }
+  if (!allowExternalImages) blockExternalImages(tpl.content);
   restrictMediaToOwnOrigin(tpl.content);
   return tpl.innerHTML;
 }
@@ -108,9 +118,10 @@ export function renderMarkdown(
   { allowExternalImages = true, dom = pageDom() }: { allowExternalImages?: boolean; dom?: MarkdownDom | null } = {}
 ): string {
   if (!raw) return '<p class="text-muted">（記述なし）</p>';
-  const normalized = String(raw)
-    .replace(/\r\n/g, '\n')
-    .replace(/TASKLOGDETAILBLOCK\d+END/g, '');
+  const normalized = String(raw).replace(/\r\n/g, '\n');
+  // A placeholder the text cannot know, so text never names a block itself.
+  const nonce = Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(36)).join('X');
+  const placeholder = `TASKLOGDETAIL${nonce}X`;
 
   const detailBlocks: string[] = [];
   const withPlaceholders = normalized.replace(/:::details\s*(.*)\n([\s\S]*?):::/g, (_, title, body) => {
@@ -118,15 +129,16 @@ export function renderMarkdown(
     detailBlocks.push(
       `<details class="fold-toggle"><summary>${esc(title.trim() || '詳細を表示')}</summary><div class="fold-toggle-body">${renderInnerMarkdown(body.trim(), allowExternalImages, dom)}</div></details>`
     );
-    return `\n\nTASKLOGDETAILBLOCK${idx}END\n\n`;
+    return `\n\n${placeholder}${idx}END\n\n`;
   });
 
-  let html = renderInnerMarkdown(withPlaceholders, allowExternalImages, dom);
-  detailBlocks.forEach((blk, idx) => {
-    // A function, because a replacement string would expand `$'` and `$&` written in the block after it was sanitized.
-    html = html.replace(new RegExp(`<p>TASKLOGDETAILBLOCK${idx}END</p>|TASKLOGDETAILBLOCK${idx}END`, 'g'), () => blk);
-  });
-  return html;
+  const html = renderInnerMarkdown(withPlaceholders, allowExternalImages, dom);
+  // One pass, so a block is never searched again once it is in place. A function, because a replacement
+  // string would expand `$'` and `$&` written in the block after it was sanitized.
+  return html.replace(
+    new RegExp(`<p>${placeholder}(\\d+)END</p>|${placeholder}(\\d+)END`, 'g'),
+    (_, a?: string, b?: string) => detailBlocks[Number(a ?? b)] ?? ''
+  );
 }
 
 /** Images and videos are inserted as `![name](url)` so they show inline; other files as plain links. */
@@ -138,6 +150,8 @@ interface UploadOpts {
   projectKey?: string;
   issueId?: ApiData;
   wikiId?: ApiData;
+  /** Whether the text being written is an internal note, whose files guests must not see. */
+  internal?: () => boolean;
   onUploaded?: (att: ApiData) => void;
 }
 
@@ -188,7 +202,7 @@ export function bindNotifyChips(root: HTMLElement, selectedIds: Set<number>) {
   });
 }
 
-async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null }: UploadOpts) {
+async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null, internal }: UploadOpts) {
   if (!projectKey) {
     toast('アップロード先のプロジェクトが特定できません', 'error');
     return null;
@@ -199,6 +213,7 @@ async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId
   if (wikiId) fd.append('wiki_id', String(wikiId));
   // Without an issue or page yet, the file is kept out of the shared files and attached when the issue or page is saved.
   if (!issueId && !wikiId) fd.append('inline', '1');
+  if (internal?.()) fd.append('internal', '1');
   toast(`${file.name} をアップロード中...`);
   const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, {
     method: 'POST',
@@ -391,6 +406,7 @@ export function bindMarkdownToolbar(
           projectKey,
           issueId: uploadOpts.issueId || null,
           wikiId: uploadOpts.wikiId || null,
+          internal: uploadOpts.internal,
         });
         if (!att) continue;
         const url = `/api/attachments/${att.id}/download`;

@@ -188,3 +188,34 @@ describe('a merged pull request', () => {
     assert.equal(statusOf('TASK-3'), '完了');
   });
 });
+
+describe('a pull request delivery after the merge', () => {
+  it('links the issues its text names but closes none of them', async () => {
+    const { app, sqlite, statusOf } = await workspace();
+    sqlite.exec("UPDATE github_repos SET webhook_secret = 'task-secret', default_branch = 'main' WHERE owner = 'tasklog-demo'");
+    const edited = { ...mergedPullRequest(903, 'main'), action: 'edited' };
+    const res = await deliver(app, 'pull_request', edited, 'task-secret');
+    assert.deepEqual([res.status, res.data], [200, { ok: true, processed: 1 }]);
+    assert.equal(statusOf('TASK-3'), '処理中');
+  });
+});
+
+describe('text written on GitHub', () => {
+  it('is quoted literally in the issue comment, with no image or link of its author’s', async () => {
+    const { app, sqlite } = await workspace();
+    sqlite.exec("UPDATE github_repos SET webhook_secret = 'task-secret' WHERE owner = 'tasklog-demo'");
+    const res = await deliver(app, 'push', push('TASK-3 ![](https://evil.example/t.png)\n[公式](https://evil.example)'), 'task-secret');
+    assert.equal(res.status, 200);
+    const { content } = sqlite
+      .prepare("SELECT content FROM issue_comments WHERE content LIKE '**GitHub Commit%' ORDER BY id DESC LIMIT 1")
+      .get() as { content: string };
+    assert.ok(!content.includes('![](') && !content.includes(']('.concat('https://evil')), content);
+    assert.ok(
+      content
+        .split('\n')
+        .slice(1)
+        .every((line) => line.startsWith('> ')),
+      content
+    );
+  });
+});

@@ -44,6 +44,40 @@ export async function hashPassword(password: string): Promise<string> {
   return `pbkdf2_sha256$${salt}$${toHex(bits)}`;
 }
 
+/**
+ * The identity provider has vouched for the address of an account whose owner never proved they receive mail
+ * there (a self-registered one). Whoever registered it may be someone else, so everything they could have set up
+ * is dropped: the password, sessions, personal API keys and second factor. Returns whether the account was one.
+ */
+export async function claimUnverifiedAccount(db: D1Database, userId: number): Promise<boolean> {
+  const res = await db
+    .prepare(
+      `UPDATE users SET email_verified = 1, password_hash = '', mfa_secret = NULL, mfa_enabled_at = NULL, mfa_recovery_json = NULL,
+              mfa_last_counter = NULL, updated_at = ?
+         WHERE id = ? AND email_verified = 0`
+    )
+    .bind(nowSql(), userId)
+    .run();
+  if (!res.meta.changes) return false;
+  await db.batch(
+    ['sessions', 'api_keys', 'mfa_challenges'].map((table) => db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(userId))
+  );
+  return true;
+}
+
+let dummyHash: Promise<string> | undefined;
+
+/**
+ * `verifyPassword`, but an account with no usable hash (unknown, invited, SSO-only) is checked against a
+ * throwaway hash, so it takes as long as a real check and always fails.
+ */
+export async function verifyPasswordOrDummy(password: string, storedHash: string | null | undefined): Promise<boolean> {
+  if (storedHash && storedHash.startsWith('pbkdf2_sha256$')) return verifyPassword(password, storedHash);
+  dummyHash ??= hashPassword(randomHex(16));
+  await verifyPassword(password, await dummyHash);
+  return false;
+}
+
 export async function verifyPassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
   if (!storedHash || !storedHash.startsWith('pbkdf2_sha256$')) return false;
   const parts = storedHash.split('$');

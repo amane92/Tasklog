@@ -110,6 +110,7 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
   let projectKey: Promise<string> | undefined;
   let settings: Promise<any> | undefined;
   let users: Promise<any[]> | undefined;
+  let me: Promise<number> | undefined;
 
   async function findProjectKey(): Promise<string> {
     const project = values.get('project');
@@ -145,9 +146,11 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
   async function findUser(value: unknown): Promise<number> {
     const wanted = normalize(value);
     if (wanted === 'me') {
-      const me = (await get(transport, '/api/auth/me')).user;
-      if (!me) throw new UsageError('me を解決できません。認証情報を確認してください');
-      return me.id;
+      me ??= get(transport, '/api/auth/me').then((data) => {
+        if (!data.user) throw new UsageError('me を解決できません。認証情報を確認してください');
+        return data.user.id as number;
+      });
+      return me;
     }
     users ??= get(transport, '/api/users').then((data) => data.users);
     const found = (await users).find((user) => [user.user_id, user.name, user.email].some((name) => normalize(name) === wanted));
@@ -168,12 +171,18 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
   };
 }
 
-function splitList(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  return String(value)
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
+/** A list argument longer than this is refused before any of its names is looked up. */
+export const MAX_LIST_ITEMS = 100;
+
+function splitList(value: unknown, name = '引数'): unknown[] {
+  const items = Array.isArray(value)
+    ? value
+    : String(value)
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+  if (items.length > MAX_LIST_ITEMS) throw new UsageError(`${name} に指定できるのは${MAX_LIST_ITEMS}件までです`);
+  return items;
 }
 
 function toNumber(value: unknown, name: string): number {
@@ -206,9 +215,9 @@ function coerce(value: unknown, field: Field, name: string): unknown {
       if (['false', '0'].includes(normalize(value))) return false;
       throw new UsageError(`${name} には true または false を指定してください`);
     case 'string[]':
-      return splitList(value).map(String);
+      return splitList(value, name).map(String);
     case 'integer[]':
-      return splitList(value).map((item) => toNumber(item, name));
+      return splitList(value, name).map((item) => toNumber(item, name));
     case 'object': {
       const parsed = parseJson(value, name);
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
@@ -227,8 +236,14 @@ function coerce(value: unknown, field: Field, name: string): unknown {
 async function lookUp(value: unknown, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
   const one = async (item: unknown): Promise<string | number> =>
     field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver(lookup, item);
-  if (field.type === 'integer[]') return Promise.all(splitList(value).map(one));
-  if (field.type === 'string') return (await Promise.all(splitList(value).map(one))).join(',');
+  // One name at a time: a name that needs a request of its own sends it only after the one before has answered.
+  const each = async (items: unknown[]) => {
+    const ids: (string | number)[] = [];
+    for (const item of items) ids.push(await one(item));
+    return ids;
+  };
+  if (field.type === 'integer[]') return each(splitList(value));
+  if (field.type === 'string') return (await each(splitList(value))).join(',');
   return one(value);
 }
 
@@ -255,8 +270,11 @@ export async function buildRequest(op: Operation, args: Readonly<Record<string, 
     const given = values.get(name);
     if (given === undefined) continue;
     const value = field.lookup ? await lookUp(given, field, field.lookup, resolver) : coerce(given, field, name);
-    if (where === 'path') path = path.replace(`{${key}}`, encodeURIComponent(String(value)));
-    else if (where === 'query') query[key] = Array.isArray(value) ? value.join(',') : String(value);
+    if (where === 'path') {
+      // A URL reads `.` and `..` (also written `%2E`) as steps up the path, so `wikis/..` would reach the project itself.
+      if (/^(\.|%2e){1,2}$/i.test(String(value).trim())) throw new UsageError(`${name} に「.」「..」は指定できません`);
+      path = path.replace(`{${key}}`, encodeURIComponent(String(value)));
+    } else if (where === 'query') query[key] = Array.isArray(value) ? value.join(',') : String(value);
     else body[key] = value;
   }
   return { method: op.method, path, query, body: op.body ? body : undefined };

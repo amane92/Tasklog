@@ -68,6 +68,8 @@ export interface UserRow {
   mfa_recovery_json: string | null;
   /** The last accepted TOTP time step; a code for it or an earlier step is refused. */
   mfa_last_counter: number | null;
+  /** 0 for a self-registered account whose owner has not yet shown they receive mail at its address. */
+  email_verified: number;
 }
 
 /** The user columns loaded for every authenticated request. */
@@ -282,6 +284,8 @@ export interface AttachmentRow {
   folder_path: string | null;
   is_shared_file: number;
   is_folder: number;
+  /** 1 for a file put into an internal note: hidden from guests like the note. */
+  is_internal: number;
   filename: string;
   content_type: string | null;
   size_bytes: number;
@@ -545,6 +549,8 @@ export interface RecurringIssueRow {
   last_run_at: string | null;
   last_issue_key: string | null;
   created_by: number | null;
+  /** Who last changed the rule; its issues are created in their name. Null until someone changes it. */
+  updated_by: number | null;
   created_at: string;
   updated_at: string;
 }

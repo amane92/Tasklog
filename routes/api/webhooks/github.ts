@@ -6,6 +6,18 @@ import { json, error, nowSql, extractIssueKeys } from '#server/http.ts';
 import type { GithubRepoRow, IssueRow, StatusRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
+/**
+ * Text written on GitHub (a commit message, a pull request's title and body) as a Markdown quote that shows
+ * it literally: no image, link or formatting of its author's choosing renders in the comment.
+ */
+function quotePlainText(text: string): string {
+  return text
+    .replace(/[\\`*_{}[\]()#+\-.!|<>~&:]/g, '\\$&')
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n');
+}
+
 /** GitHub webhook payloads; only the fields read below are relied on. */
 type GithubJson = any;
 
@@ -91,7 +103,7 @@ export const POST = defineHandler(async (c) => {
           new RegExp(`(?:fix(?:es|ed)?|close(?:s|d)?|resolve(?:s|d)?)\\s+#?${issue.issue_key}\\b`, 'i').test(text);
 
         const safeUrl = safeGithubUrl(urlLink);
-        const commentBody = `**GitHub ${eventLabel}**: ${safeUrl ? `[詳細を見る](${safeUrl})` : ''}\n> ${text.slice(0, 300)}`;
+        const commentBody = `**GitHub ${eventLabel}**: ${safeUrl ? `[詳細を見る](${safeUrl})` : ''}\n${quotePlainText(text.slice(0, 300))}`;
         const changeLog: { field: string; label: string; old: string; new: string }[] = [];
         if (shouldClose && issue.status_id !== closedStatus.id) {
           await env.DB.prepare('UPDATE issues SET status_id = ?, updated_at = ? WHERE id = ?')
@@ -188,7 +200,9 @@ export const POST = defineHandler(async (c) => {
       const state = normalizePrState(pr.state, pr.merged);
       const prUrl = safeGithubUrl(pr.html_url);
       const text = `${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`;
-      const mergedToDefaultBranch = state === 'merged' && pr.base?.ref === defaultBranch;
+      // GitHub applies closing keywords when a pull request is merged, so only the delivery of that merge closes
+      // issues. Later deliveries for the same pull request (an edit of its text, a label) only link them.
+      const mergedToDefaultBranch = action === 'closed' && pr.merged === true && pr.base?.ref === defaultBranch;
       const linked = await processLinkedIssues(text, `PR #${pr.number} (${state})`, prUrl, mergedToDefaultBranch);
       const evRes = await env.DB.prepare(
         `INSERT INTO github_events (project_id, repo_id, event_type, ref_number, title, body, author, url, sha, state, linked_issue_keys_json, created_at)

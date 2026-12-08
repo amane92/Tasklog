@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { RESOLUTIONS } from '#server/db.ts';
-import { json, error, parseBody, nowSql } from '#server/http.ts';
+import { csvUnguard, json, error, parseBody, nowSql } from '#server/http.ts';
 import { checkCustomFields, PRIORITY_MAP } from '#server/issues.ts';
 import type { CustomFieldValues } from '#server/issues.ts';
 import { requireProject } from '#server/projects.ts';
@@ -48,7 +48,8 @@ function parseCsvRows(text: string): string[][] {
     row.push(field);
     rows.push(row);
   }
-  return rows;
+  // A Tasklog export guards text that starts like a formula with `'`; reading it back restores the text.
+  return rows.map((cells) => cells.map(csvUnguard));
 }
 
 /** Accepted header names for each issue column (Japanese and English). */
