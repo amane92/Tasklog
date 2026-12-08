@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.2.0...v3.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* streamline project migration around portable JSON and CSV ([#28](https://github.com/natsumeaurlia/Tasklog/issues/28))
+
+### Features
+
+* streamline project migration around portable JSON and CSV ([#28](https://github.com/natsumeaurlia/Tasklog/issues/28)) ([439f4e5](https://github.com/natsumeaurlia/Tasklog/commit/439f4e515b57d3c706d5f02c14032843615e9d3c))
+
 ## [2.2.0](https://github.com/natsumeaurlia/Tasklog/compare/v2.1.0...v2.2.0) (2026-12-08)
 
 
