@@ -4,19 +4,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
+import * as meRoute from '../../routes/api/auth/me.ts';
 import * as issueRoute from '../../routes/api/issues/[key]/index.ts';
 import * as jsonImportRoute from '../../routes/api/migration/json/import.ts';
 import * as homeRoute from '../../routes/api/projects/[key]/home.ts';
 import type { Env } from '../../server/types.ts';
-import { ApiError, UsageError } from '../../spec/client.ts';
-import type { ApiRequest, Transport } from '../../spec/client.ts';
 import { ConnectionError } from '../../cli/src/http.ts';
 import { importCommand } from '../../cli/src/import.ts';
 import { normalizeBacklogOrigin, redactSecret } from '../../cli/src/import-backlog.ts';
 import type { BacklogFetch, BacklogImportDeps } from '../../cli/src/import-backlog.ts';
 import type { Connection, Io } from '../../cli/src/io.ts';
 import { main } from '../../cli/src/main.ts';
-import { createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
+import { ApiError, UsageError } from '../../spec/client.ts';
+import type { ApiRequest, Transport } from '../../spec/client.ts';
+import { createMemoryDb, issueApiKey, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 import type { RouteApp } from '../helpers/route-app.ts';
 
@@ -46,6 +47,7 @@ async function runCli(argv: string[], options: RunCliOptions = {}) {
   const answers = [...(options.answers ?? [])];
   const env: Record<string, string | undefined> = {
     TASKLOG_CONFIG: path.join(scratch, 'missing-config.json'),
+    TMPDIR: scratch,
     ...options.env,
   };
 
@@ -111,6 +113,7 @@ async function setupTasklogWorkspace() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
   const routeApp = createRouteApp({ DB, APP_URL: 'http://localhost:8787' } as unknown as Env, {
+    '/api/auth/me': meRoute,
     '/api/migration/json/import': jsonImportRoute,
     '/api/projects/:key/home': homeRoute,
     '/api/issues/:key': issueRoute,
@@ -119,23 +122,48 @@ async function setupTasklogWorkspace() {
   return { DB, sqlite, routeApp, adminApiKey };
 }
 
-function createRichBacklogFetch() {
-  const comments = Array.from({ length: 250 }, (_, i) => ({
-    id: i + 1,
-    content: i === 249 ? '最終確認完了' : `コメント ${i + 1}`,
-    changeLog:
-      i === 10
+interface BacklogStubOptions {
+  wikiForbidden?: boolean;
+  oldProjectKey?: string;
+}
+
+function createRichBacklogFetch(stubOpts: BacklogStubOptions = {}) {
+  const comments = Array.from({ length: 250 }, (_, i) => {
+    const isStatusMove = i === 10;
+    const isVersionOnly = i === 11;
+    const isFormerAuthor = i === 12;
+    return {
+      id: i + 1,
+      content: isVersionOnly ? '' : i === 249 ? '最終確認完了' : `コメント ${i + 1}`,
+      changeLog: isStatusMove
         ? [
             { field: 'status', originalValue: '10', newValue: '4' },
             { field: 'priority', originalValue: '3', newValue: '2' },
+            { field: 'assigner', originalValue: '999', newValue: '901' },
           ]
-        : [],
-    createdUser: { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
-    created: `2026-03-${String((i % 20) + 1).padStart(2, '0')}T03:04:05Z`,
-  }));
+        : isVersionOnly
+          ? [
+              { field: 'version', originalValue: '21', newValue: '' },
+              { field: 'customText', originalValue: '', newValue: '追跡値' },
+            ]
+          : [],
+      createdUser: isFormerAuthor
+        ? { id: 999, userId: 'former', name: '田中 一郎', mailAddress: 'tanaka@example.com', roleType: 2 }
+        : { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
+      created: isStatusMove ? '2026-03-11T09:00:00Z' : `2026-03-${String((i % 9) + 1).padStart(2, '0')}T03:04:05Z`,
+    };
+  });
 
-  const fetchMock: BacklogFetch = async (input) => {
-    const url = new URL(String(input));
+  const capturedRequests: { url: string; headers: Record<string, string>; redirect: RequestInit['redirect'] }[] = [];
+
+  const fetchMock: BacklogFetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    capturedRequests.push({
+      url: input,
+      headers: Object.fromEntries(headers.entries()),
+      redirect: init?.redirect,
+    });
+    const url = new URL(input);
     const apiPath = url.pathname.replace('/api/v2', '');
 
     if (apiPath === '/projects') {
@@ -154,12 +182,14 @@ function createRichBacklogFetch() {
         useWiki: true,
         useFileSharing: true,
         useGit: false,
+        useResolvedForChart: true,
+        textFormattingRule: 'backlog',
       });
     }
     if (apiPath === '/projects/OLD') {
       return jsonResponse({
         id: 8,
-        projectKey: 'OLD',
+        projectKey: stubOpts.oldProjectKey ?? 'OLD',
         name: '旧案件',
         chartEnabled: false,
         subtaskingEnabled: false,
@@ -193,15 +223,16 @@ function createRichBacklogFetch() {
           name: 'v1.0',
           description: '初回リリース',
           startDate: '2026-03-01T00:00:00Z',
-          releaseDueDate: '2026-12-31T00:00:00Z',
-          archived: false,
+          releaseDueDate: '2026-03-15T00:00:00Z',
+          archived: true,
         },
       ]);
     }
     if (apiPath === '/projects/PROJ/users') {
       return jsonResponse([
         { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
-        { id: 902, userId: 'guest1', name: '外部 協力者', mailAddress: 'guest-ext@example.test', roleType: 5 },
+        { id: 902, userId: 'rep1', name: '起票 制限', mailAddress: 'rep@example.test', roleType: 3 },
+        { id: 903, userId: 'view1', name: '閲覧 限定', mailAddress: 'viewer@example.test', roleType: 4 },
       ]);
     }
     if (apiPath === '/projects/PROJ/administrators') {
@@ -249,6 +280,16 @@ function createRichBacklogFetch() {
           applicableIssueTypes: [2],
           items: [],
         },
+        { id: 8, typeId: 1, name: '環境', required: false, applicableIssueTypes: [], items: [] },
+        {
+          id: 9,
+          typeId: 5,
+          name: '自由OS互換',
+          required: false,
+          allowInput: false,
+          applicableIssueTypes: [],
+          items: [{ id: 1, name: 'その他' }],
+        },
       ]);
     }
     if (apiPath === '/issues/count') {
@@ -278,8 +319,10 @@ function createRichBacklogFetch() {
           actualHours: 6.5,
           parentIssueId: 101,
           attachments: [{ id: 1, name: 'spec.png' }],
+          sharedFiles: [{ id: 2, name: 'shared.pdf' }],
           customFields: [
             { id: 1, fieldTypeId: 1, name: '環境', value: 'staging' },
+            { id: 8, fieldTypeId: 1, name: '環境', value: 'shadow' },
             { id: 2, fieldTypeId: 3, name: '見積ポイント', value: 0 },
             { id: 3, fieldTypeId: 4, name: '目標日', value: '2026-03-15T00:00:00Z' },
             { id: 4, fieldTypeId: 5, name: 'プラン', value: { id: 99, name: '旧プラン' } },
@@ -293,9 +336,10 @@ function createRichBacklogFetch() {
                 { id: 2, name: 'Mobile' },
               ],
             },
+            { id: 9, fieldTypeId: 5, name: '自由OS互換', value: { id: 1, name: 'その他' }, otherValue: 'FreeBSD' },
           ],
           assignee: { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
-          createdUser: { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
+          createdUser: { id: 999, userId: 'former', name: '田中 一郎', mailAddress: 'tanaka@example.com', roleType: 2 },
           created: '2026-03-01T01:02:03Z',
         },
         {
@@ -312,8 +356,9 @@ function createRichBacklogFetch() {
           milestone: [{ id: 21, name: 'v1.0' }],
           parentIssueId: null,
           attachments: [],
+          sharedFiles: [],
           customFields: [],
-          assignee: { id: 902, userId: 'guest1', name: '外部 協力者', mailAddress: 'guest-ext@example.test', roleType: 5 },
+          assignee: { id: 902, userId: 'rep1', name: '起票 制限', mailAddress: 'rep@example.test', roleType: 3 },
           createdUser: { id: 901, userId: 'sato', name: '佐藤 花子', mailAddress: 'sato@example.com', roleType: 2 },
           created: '2026-03-01T02:00:00Z',
         },
@@ -325,10 +370,14 @@ function createRichBacklogFetch() {
     }
     if (apiPath === '/issues/101/comments') return jsonResponse([]);
     if (apiPath === '/wikis') {
-      return jsonResponse([
-        { id: 1, name: 'Home' },
-        { id: 2, name: 'SecretPage' },
-      ]);
+      return jsonResponse(
+        stubOpts.wikiForbidden
+          ? [
+              { id: 1, name: 'Home' },
+              { id: 2, name: 'SecretPage' },
+            ]
+          : [{ id: 1, name: 'Home' }]
+      );
     }
     if (apiPath === '/wikis/1') {
       return jsonResponse({
@@ -336,6 +385,7 @@ function createRichBacklogFetch() {
         name: 'Home',
         content: '# 移行Wiki',
         tags: [{ id: 1, name: 'guide' }],
+        attachments: [{ id: 5, name: 'diagram.png' }],
         created: '2026-02-01T00:00:00Z',
         updated: '2026-02-02T00:00:00Z',
       });
@@ -349,7 +399,7 @@ function createRichBacklogFetch() {
     return jsonResponse({ errors: [{ message: `Unexpected path: ${apiPath}` }] }, 404);
   };
 
-  return fetchMock;
+  return { fetchMock, capturedRequests };
 }
 
 describe('tasklog import backlog CLI', () => {
@@ -362,14 +412,15 @@ describe('tasklog import backlog CLI', () => {
     const sub = await runCli(['import', 'backlog', '--help']);
     assert.equal(sub.code, 0);
     assert.ok(sub.out.includes('tasklog import backlog [オプション]'));
-    assert.ok(sub.out.includes('--list-projects'));
+    assert.ok(sub.out.includes('--allow-partial'));
+    assert.ok(sub.out.includes('--include-viewers'));
 
     const unknown = await runCli(['import', 'jira']);
     assert.equal(unknown.code, 2);
     assert.ok(unknown.err.includes('不明なインポート元です: jira'));
   });
 
-  it('validates domains, target-key, and conflicting flags before making requests', async () => {
+  it('validates domains, boolean flags, target-key, and conflicting flags before making requests', async () => {
     assert.equal(normalizeBacklogOrigin('example.backlog.com').origin, 'https://example.backlog.com');
     assert.equal(normalizeBacklogOrigin('https://example.backlog.jp/').origin, 'https://example.backlog.jp');
     assert.equal(normalizeBacklogOrigin('http://127.0.0.1:8765').origin, 'http://127.0.0.1:8765');
@@ -382,17 +433,31 @@ describe('tasklog import backlog CLI', () => {
       ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A,B', '--target-key', 'NEWKEY'],
       ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--target-key', 'bad-key'],
       ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--out', '-', '--push'],
+      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--out', '-', '--json'],
       ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--dry-run', '--push'],
+      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'A', '--dry-run=yes', '--json'],
       ['import', 'backlog', '-d', 'example.backlog.com', '--list-projects', '-p', 'A'],
+      ['import', 'backlog', '-d', 'example.backlog.com', '--list-projects', '--allow-partial'],
+      ['import', 'backlog', '-d', 'example.backlog.com', '--list-projects', '--include-viewers'],
+      ['import', 'backlog', '-d', 'example.backlog.com', '--list-projects', '--no-comments'],
       ['import', 'backlog', '-d', 'example.backlog.com', '--include-archived', '-p', 'A'],
       ['import', 'backlog', '-d', 'example.backlog.com'],
     ];
 
     for (const argv of cases) {
+      let fetchCalled = false;
       const res = await runCli(argv, {
         env: { BACKLOG_API_KEY: 'key', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: 'pk_test' },
+        deps: {
+          fetch: async () => {
+            fetchCalled = true;
+            return jsonResponse([]);
+          },
+        },
       });
       assert.equal(res.code, 2, argv.join(' '));
+      assert.equal(fetchCalled, false, argv.join(' '));
+      assert.equal(res.tasklogRequests.length, 0, argv.join(' '));
     }
 
     // Missing Tasklog credentials fails before hitting Backlog when pushing.
@@ -403,44 +468,82 @@ describe('tasklog import backlog CLI', () => {
     assert.ok(missingTasklog.err.includes('接続先が設定されていません'));
   });
 
-  it('reads API key from stdin or interactive prompt and redacts secrets in errors', async () => {
+  it('verifies Tasklog auth and non-guest role before calling Backlog', async () => {
+    const { sqlite, routeApp } = await setupTasklogWorkspace();
+    let backlogCalls = 0;
+    const countFetch: BacklogFetch = async () => {
+      backlogCalls++;
+      return jsonResponse([]);
+    };
+
+    const badKeyRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: 'pk_invalid' },
+      routeApp,
+      deps: { fetch: countFetch },
+    });
+    assert.equal(badKeyRes.code, 1);
+    assert.equal(backlogCalls, 0);
+
+    const guestInsert = sqlite
+      .prepare(
+        "INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('guest_cli', 'g@example.test', 'Guest', '', 'guest', 'active')"
+      )
+      .run();
+    const guestKey = issueApiKey(sqlite, Number(guestInsert.lastInsertRowid));
+    const guestRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: guestKey },
+      routeApp,
+      deps: { fetch: countFetch },
+    });
+    assert.equal(guestRes.code, 2);
+    assert.ok(guestRes.err.includes('ゲストアカウントではプロジェクトをインポートできません'));
+    assert.equal(backlogCalls, 0);
+  });
+
+  it('sends Backlog-API-Key header with redirect error, warns on non-standard host, and redacts secrets', async () => {
     const secret = 'secret_key+with/chars=1';
     assert.equal(
       redactSecret(`Failed https://example.backlog.com/api/v2/projects?apiKey=${encodeURIComponent(secret)} (${secret})`, secret),
       'Failed https://example.backlog.com/api/v2/projects?apiKey=*** (***)'
     );
 
-    const errRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--api-key', '-', '--list-projects'], {
+    const seenHeaders: string[] = [];
+    const errRes = await runCli(['import', 'backlog', '-d', 'tracker.example.test', '--api-key', '-', '--list-projects'], {
       input: `${secret}\n`,
       deps: {
-        fetch: async (input) => {
-          assert.ok(String(input).includes(`apiKey=${encodeURIComponent(secret)}`));
+        fetch: async (input, init) => {
+          assert.ok(!input.includes(secret));
+          assert.ok(!input.includes('apiKey='));
+          assert.equal(init?.redirect, 'error');
+          const key = new Headers(init.headers).get('Backlog-API-Key');
+          if (key) seenHeaders.push(key);
           return jsonResponse({ errors: [{ message: `Invalid key ${secret}` }] }, 401);
         },
       },
     });
     assert.equal(errRes.code, 1);
+    assert.deepEqual(seenHeaders, [secret]);
+    assert.ok(errRes.err.includes('標準の Backlog ドメイン以外のホスト'));
     assert.ok(!errRes.err.includes(secret));
-    assert.ok(!errRes.err.includes(encodeURIComponent(secret)));
     assert.ok(errRes.err.includes('***'));
 
     const netErrRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--list-projects'], {
       interactive: true,
       answers: [secret],
       deps: {
-        fetch: async (input) => {
-          throw new Error(`connect failed for ${String(input)}`);
+        fetch: async () => {
+          throw new Error('fetch failed', { cause: new Error(`getaddrinfo ENOTFOUND example.backlog.com ${secret}`) });
         },
       },
     });
     assert.equal(netErrRes.code, 1);
+    assert.ok(netErrRes.err.includes('ENOTFOUND'));
     assert.ok(!netErrRes.err.includes(secret));
-    assert.ok(!netErrRes.err.includes(encodeURIComponent(secret)));
     assert.ok(netErrRes.err.includes('***'));
   });
 
-  it('lists accessible projects as table and JSON', async () => {
-    const fetchMock = createRichBacklogFetch();
+  it('lists accessible projects and handles 429 extension and mid-stream body retries', async () => {
+    const { fetchMock, capturedRequests } = createRichBacklogFetch();
     const tableRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--list-projects'], {
       env: { BACKLOG_API_KEY: 'bkey' },
       deps: { fetch: fetchMock },
@@ -448,36 +551,56 @@ describe('tasklog import backlog CLI', () => {
     assert.equal(tableRes.code, 0, tableRes.err);
     assert.ok(tableRes.out.includes('PROJ'));
     assert.ok(tableRes.out.includes('OLD'));
+    assert.equal(capturedRequests[0]?.headers['backlog-api-key'], 'bkey');
+    assert.equal(capturedRequests[0]?.redirect, 'error');
 
-    const jsonRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--list-projects', '--json'], {
-      env: { BACKLOG_API_KEY: 'bkey' },
-      deps: { fetch: fetchMock },
-    });
-    assert.equal(jsonRes.code, 0, jsonRes.err);
-    const parsed = JSON.parse(jsonRes.out) as { projects: { projectKey: string; archived: boolean }[] };
-    assert.equal(parsed.projects.length, 2);
-  });
-
-  it('handles 429 rate limits and transient 503 retries across concurrent comment requests', async () => {
-    let nowMs = Date.parse('2026-12-09T03:00:00Z');
+    const startMs = Date.parse('2026-12-09T03:00:00Z');
+    let nowMs = startMs;
     const sleeps: number[] = [];
-    let commentsHit429 = 0;
-    let projectHits = 0;
-
-    const baseFetch = createRichBacklogFetch();
+    const retryTimes: number[] = [];
+    let parallel429s = 0;
+    let bodyDrops = 0;
+    const waiters: { at: number; resolve: () => void }[] = [];
+    let tickScheduled = false;
+    const drainNextTimer = () => {
+      if (tickScheduled || waiters.length === 0) return;
+      tickScheduled = true;
+      setTimeout(() => {
+        tickScheduled = false;
+        waiters.sort((a, b) => a.at - b.at);
+        const first = waiters.shift();
+        if (first) {
+          nowMs = Math.max(nowMs, first.at);
+          first.resolve();
+          while (waiters.length > 0 && waiters[0].at <= nowMs) {
+            waiters.shift()!.resolve();
+          }
+        }
+        drainNextTimer();
+      }, 0);
+    };
     const flakyFetch: BacklogFetch = async (input, init) => {
-      const url = new URL(String(input));
+      const url = new URL(input);
       const apiPath = url.pathname.replace('/api/v2', '');
-      if (apiPath === '/projects/PROJ' && projectHits++ === 0) {
-        return jsonResponse({ errors: [{ message: 'Temporary overload' }] }, 503);
+      if (apiPath === '/projects/PROJ/categories' && bodyDrops++ === 0) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          text: () => Promise.reject(new TypeError('terminated')),
+        } as unknown as Response;
       }
-      if (apiPath === '/issues/100/comments' && commentsHit429 === 0) {
-        commentsHit429++;
+      if ((apiPath === '/projects/PROJ' || apiPath === '/projects/PROJ/issueTypes') && parallel429s < 2) {
+        parallel429s++;
+        const extraSec = parallel429s === 1 ? 5 : 10;
         return jsonResponse({ errors: [{ message: 'Rate limit exceeded' }] }, 429, {
-          'X-RateLimit-Reset': String(Math.floor(nowMs / 1000) + 5),
+          'X-RateLimit-Reset': String(Math.floor(nowMs / 1000) + extraSec - 1),
         });
       }
-      return baseFetch(input, init);
+      if (apiPath === '/projects/PROJ' || apiPath === '/projects/PROJ/issueTypes') {
+        retryTimes.push(nowMs - startMs);
+      }
+      return fetchMock(input, init);
     };
 
     const outFile = path.join(scratch, 'rate-limit.json');
@@ -486,155 +609,342 @@ describe('tasklog import backlog CLI', () => {
       deps: {
         fetch: flakyFetch,
         now: () => nowMs,
-        sleep: async (ms) => {
-          sleeps.push(ms);
-          nowMs += ms;
-        },
+        sleep: (ms) =>
+          new Promise<void>((resolve) => {
+            sleeps.push(ms);
+            waiters.push({ at: nowMs + ms, resolve });
+            drainNextTimer();
+          }),
       },
     });
     assert.equal(res.code, 0, res.err);
     assert.ok(sleeps.some((ms) => ms >= 5000));
+    assert.ok(retryTimes.length === 2 && retryTimes.every((elapsed) => elapsed >= 10_000), JSON.stringify(retryTimes));
     assert.equal(res.err.match(/レート制限に達したため/g)?.length, 1);
   });
 
-  it('exports full portable JSON offline (mode 0600) and round-trips into D1 with burndown, custom fields, and member roles', async () => {
+  it('paginates >100 issues across multiple pages', async () => {
+    const manyIssues = Array.from({ length: 125 }, (_, i) => ({
+      id: 1000 + i,
+      keyId: i + 1,
+      issueKey: `PAG-${i + 1}`,
+      summary: `課題 ${i + 1}`,
+      status: { id: 10, name: '未対応' },
+      created: '2026-03-01T00:00:00Z',
+    }));
+    const paginateFetch: BacklogFetch = async (input) => {
+      const url = new URL(input);
+      const apiPath = url.pathname.replace('/api/v2', '');
+      if (apiPath === '/projects/PAG') return jsonResponse({ id: 99, projectKey: 'PAG', name: 'Pagination', useWiki: false });
+      if (/^\/projects\/PAG\/(issueTypes|statuses|categories|versions|users|administrators|customFields)$/.test(apiPath)) {
+        return jsonResponse([]);
+      }
+      if (apiPath === '/issues/count') return jsonResponse({ count: 125 });
+      if (apiPath === '/issues') {
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        return jsonResponse(manyIssues.slice(offset, offset + 100));
+      }
+      return jsonResponse([]);
+    };
+
+    const outFile = path.join(scratch, 'paginated.json');
+    const res = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PAG', '--no-comments', '-o', outFile], {
+      env: { BACKLOG_API_KEY: 'bkey' },
+      deps: { fetch: paginateFetch },
+    });
+    assert.equal(res.code, 0, res.err);
+    const bundle = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+    assert.equal(bundle.issues.length, 125);
+    assert.equal(bundle.issues[124].issue_key, 'PAG-125');
+  });
+
+  it('exports atomically with 0600, protects member roles, preserves custom fields and burndown series in D1', async () => {
     const outFile = path.join(scratch, 'proj-export.json');
-    const fetchMock = createRichBacklogFetch();
-    // Intentionally omit TASKLOG_URL and TASKLOG_API_KEY so offline export works without Tasklog login.
+    fs.writeFileSync(outFile, 'stale', { mode: 0o644 });
+    const { fetchMock } = createRichBacklogFetch({ wikiForbidden: false });
+
     const exportRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '-o', outFile], {
       env: { BACKLOG_API_KEY: 'bkey' },
       deps: { fetch: fetchMock },
     });
     assert.equal(exportRes.code, 0, exportRes.err);
-    assert.equal(exportRes.tasklogRequests.length, 0);
     assert.equal(fs.statSync(outFile).mode & 0o777, 0o600);
-    assert.ok(exportRes.err.includes('1 件の課題に添付ファイルがあります'));
-    assert.ok(exportRes.err.includes('複数カテゴリーのうち最初の 1 つだけを移行します'));
-    assert.ok(exportRes.err.includes('Wiki「SecretPage」を取得できませんでした'));
+    assert.ok(exportRes.err.includes('Backlog 記法のプロジェクトです'));
+    assert.ok(exportRes.err.includes('処理済みを完了として扱う'));
+    assert.ok(exportRes.err.includes('共有ファイルが紐付いています'));
+    assert.ok(exportRes.err.includes('Wiki ページに添付・共有ファイルがあります'));
+    assert.ok(exportRes.err.includes('アーカイブ済みのマイルストーン 1 件'));
+    assert.ok(exportRes.err.includes('閲覧限定ユーザー（roleType 4 / 6）1 名をメンバーから除外しました'));
 
     const bundle = JSON.parse(fs.readFileSync(outFile, 'utf8'));
-    assert.equal(bundle.format, 'tasklog-export-v1');
-    assert.equal(bundle.issues.length, 2);
     assert.equal(bundle.issues[0].comments.length, 250);
-    assert.equal(bundle.issues[0].resolution_id, 0);
+    assert.equal(bundle.issues[0].custom_fields['環境'], 'staging');
     assert.equal(bundle.issues[0].custom_fields['見積ポイント'], 0);
-    assert.equal(bundle.issues[0].custom_fields['目標日'], '2026-03-15');
-    assert.equal(bundle.issues[0].custom_fields['発生OS'], 'その他, Linux ARM64');
-    assert.equal(bundle.issues[0].custom_fields['影響範囲'], 'Web, Mobile');
-    assert.equal(bundle.wikis.length, 1);
+    assert.equal(bundle.issues[0].custom_fields['自由OS互換'], 'その他, FreeBSD');
 
-    // Historical option "旧プラン" is appended to select options so later issue edits succeed.
-    const planDef = bundle.customFields.find((f: { name: string }) => f.name === 'プラン');
-    assert.deepEqual(planDef.options, ['現行プラン', '旧プラン']);
-    const scopedDef = bundle.customFields.find((f: { name: string }) => f.name === '再現手順メモ');
-    assert.equal(scopedDef.required, 0);
+    // Former member (999) and excluded viewer (903) are not in bundle.users.
+    const refs = bundle.users.map((u: { ref: string }) => u.ref);
+    assert.deepEqual(refs, ['901', '902']);
+    assert.equal(bundle.users.find((u: { ref: string }) => u.ref === '902').role, 'guest');
 
-    // Import into a real in-memory Tasklog workspace and verify server behavior.
+    // Former-member comment avoids name matching and preserves author in content.
+    const formerComment = bundle.issues[0].comments[12];
+    assert.equal(formerComment.author, '');
+    assert.equal(formerComment.author_ref, null);
+    assert.ok(formerComment.content.startsWith('[投稿者: 田中 一郎]\n'));
+
+    // Version-only changeLog comment is preserved without empty arrow sides.
+    const versionComment = bundle.issues[0].comments[11];
+    assert.equal(versionComment.change_log[0].old, 'v1.0');
+    assert.equal(versionComment.change_log[0].new, '未設定');
+    assert.equal(versionComment.change_log[1].label, 'customText');
+
+    // Status changeLog resolved former member ID 999 to display name.
+    assert.equal(bundle.issues[0].comments[10].change_log[2].old, '田中 一郎');
+
+    // Real round-trip into in-memory D1.
     const { sqlite, routeApp, adminApiKey } = await setupTasklogWorkspace();
+    // Seed an account matching the former member's email to prove access is NOT granted.
+    sqlite
+      .prepare(
+        "INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('former_tanaka', 'tanaka@example.com', '田中 一郎', '', 'member', 'active')"
+      )
+      .run();
+
     const imported = await routeApp.request('/api/migration/json/import', {
       method: 'POST',
       headers: { 'X-API-Key': adminApiKey },
       body: bundle,
     });
     assert.equal(imported.status, 201, JSON.stringify(imported.data));
-    assert.equal(imported.data.counts.issues, 2);
-    assert.equal(imported.data.counts.comments, 250);
-    assert.equal(imported.data.counts.wikis, 1);
+    const proj = sqlite.prepare('SELECT id FROM projects WHERE project_key = ?').get('PROJ') as { id: number };
 
-    const projectRow = sqlite.prepare('SELECT id, wiki_enabled, git_enabled FROM projects WHERE project_key = ?').get('PROJ') as {
-      id: number;
-      wiki_enabled: number;
-      git_enabled: number;
-    };
-    assert.equal(projectRow.wiki_enabled, 1);
-    assert.equal(projectRow.git_enabled, 0);
-
-    const childRow = sqlite
-      .prepare('SELECT id, parent_issue_id FROM issues WHERE project_id = ? AND issue_key = ?')
-      .get(projectRow.id, 'PROJ-1') as { id: number; parent_issue_id: number | null };
-    const parentRow = sqlite.prepare('SELECT id FROM issues WHERE project_id = ? AND issue_key = ?').get(projectRow.id, 'PROJ-2') as {
-      id: number;
-    };
-    assert.equal(childRow.parent_issue_id, parentRow.id);
-
-    const satoRole = sqlite
+    const tanakaMember = sqlite
       .prepare(
-        "SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ? AND u.email = 'sato@example.com'"
+        "SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ? AND u.user_id = 'former_tanaka'"
       )
-      .get(projectRow.id) as { role: string };
-    assert.equal(satoRole.role, 'admin');
+      .get(proj.id);
+    assert.equal(tanakaMember, undefined);
 
-    const guestUser = sqlite.prepare("SELECT role, status FROM users WHERE email = 'guest-ext@example.test'").get() as {
-      role: string;
-      status: string;
-    };
-    assert.equal(guestUser.role, 'guest');
-    assert.equal(guestUser.status, 'invited');
+    const repUser = sqlite.prepare("SELECT role FROM users WHERE email = 'rep@example.test'").get() as { role: string };
+    assert.equal(repUser.role, 'guest');
 
+    // Verify exact day-by-day burndown series driven by status change_log.
     const home = await routeApp.request('/api/projects/PROJ/home', { headers: { 'X-API-Key': adminApiKey } });
     assert.equal(home.status, 200);
-    assert.equal(home.data.burndown.total, 2);
-    assert.equal(home.data.burndown.closed, 1);
+    const dayBeforeClose = home.data.burndown.series.find((s: { date: string }) => s.date === '2026-03-10');
+    const dayOfClose = home.data.burndown.series.find((s: { date: string }) => s.date === '2026-03-11');
+    assert.equal(dayBeforeClose.remaining, 2);
+    assert.equal(dayOfClose.remaining, 1);
 
-    const patch = await routeApp.request('/api/issues/PROJ-1', {
+    // Real PATCH with custom_fields exercises server checkCustomFields validation.
+    const cfRows = sqlite.prepare('SELECT id, name FROM custom_fields WHERE project_id = ?').all(proj.id) as { id: number; name: string }[];
+    const cfId = (name: string) => String(cfRows.find((r) => r.name === name)!.id);
+    const patched = await routeApp.request('/api/issues/PROJ-1', {
       method: 'PATCH',
       headers: { 'X-API-Key': adminApiKey },
-      body: { summary: '更新後の課題' },
+      body: {
+        custom_fields: {
+          [cfId('プラン')]: '旧プラン',
+          [cfId('見積ポイント')]: 0,
+          [cfId('目標日')]: '2026-04-01',
+        },
+      },
     });
-    assert.equal(patch.status, 200, JSON.stringify(patch.data));
-  });
+    assert.equal(patched.status, 200, JSON.stringify(patched.data));
+    const savedIssue = sqlite
+      .prepare("SELECT custom_fields_json FROM issues WHERE project_id = ? AND issue_key = 'PROJ-1'")
+      .get(proj.id) as { custom_fields_json: string };
+    const savedCf = JSON.parse(savedIssue.custom_fields_json);
+    assert.equal(savedCf[cfId('プラン')], '旧プラン');
+    assert.equal(savedCf[cfId('見積ポイント')], 0);
+    assert.equal(savedCf[cfId('目標日')], '2026-04-01');
 
-  it('pushes directly to Tasklog, supports dry-run and target-key, and exports --all-projects', async () => {
-    const { routeApp, adminApiKey } = await setupTasklogWorkspace();
-    const fetchMock = createRichBacklogFetch();
-
-    // Dry-run reads Backlog without writing to Tasklog.
-    const dryRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--dry-run', '--json'], {
-      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
-      routeApp,
-      deps: { fetch: fetchMock },
-    });
-    assert.equal(dryRes.code, 0, dryRes.err);
-    assert.equal(dryRes.tasklogRequests.length, 0);
-    const dryJson = JSON.parse(dryRes.out);
-    assert.equal(dryJson.mode, 'dry-run');
-    assert.equal(dryJson.exported[0].issues, 2);
-
-    // Direct push with --target-key and --target-name.
-    const pushRes = await runCli(
-      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--target-key', 'MIG_A', '--target-name', '移行済みA'],
+    // With --include-viewers, roleType 4 is included as guest.
+    const withViewers = await runCli(
+      [
+        'import',
+        'backlog',
+        '-d',
+        'example.backlog.com',
+        '-p',
+        'PROJ',
+        '--include-viewers',
+        '--no-comments',
+        '--target-key',
+        'PROJ_V',
+        '--json',
+      ],
       {
         env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
         routeApp,
         deps: { fetch: fetchMock },
       }
     );
-    assert.equal(pushRes.code, 0, pushRes.err);
-    assert.equal(pushRes.tasklogRequests.length, 1);
-    assert.ok(pushRes.out.includes('MIG_A (移行済みA)'));
+    assert.equal(withViewers.code, 0, withViewers.err);
+    const viewerUser = sqlite.prepare("SELECT role FROM users WHERE email = 'viewer@example.test'").get() as { role: string };
+    assert.equal(viewerUser.role, 'guest');
+  });
 
-    // Multi-project --all-projects skips archived projects unless --include-archived is set.
-    const activeOnly = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--all-projects', '--no-comments', '--json'], {
+  it('aborts on incomplete fetches or invalid server responses unless --allow-partial is set, and handles multi-project size/partial failures', async () => {
+    const { routeApp, adminApiKey } = await setupTasklogWorkspace();
+    const partialStub = createRichBacklogFetch({ wikiForbidden: true });
+
+    // Wiki 403 blocks direct push by default and outputs ok:false, partial:true in --json mode.
+    const blocked = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--json'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp,
+      deps: { fetch: partialStub.fetchMock },
+    });
+    assert.equal(blocked.code, 1);
+    assert.equal(blocked.tasklogRequests.filter((r) => r.method === 'POST').length, 0);
+    const blockedOut = JSON.parse(blocked.out);
+    assert.equal(blockedOut.ok, false);
+    assert.equal(blockedOut.partial, true);
+
+    // Passing --allow-partial permits importing despite partial wiki failure.
+    const allowed = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--allow-partial', '--json'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp,
+      deps: { fetch: partialStub.fetchMock },
+    });
+    assert.equal(allowed.code, 0, allowed.err);
+    assert.equal(allowed.tasklogRequests.filter((r) => r.method === 'POST').length, 1);
+
+    // Comment 401 fails immediately without pushing incomplete project data.
+    const authFailFetch: BacklogFetch = async (input, init) => {
+      if (input.includes('/comments')) return jsonResponse({ errors: [{ message: 'Expired key' }] }, 401);
+      return partialStub.fetchMock(input, init);
+    };
+    const commentAuthErr = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--allow-partial'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp,
+      deps: { fetch: authFailFetch },
+    });
+    assert.equal(commentAuthErr.code, 1);
+    assert.equal(commentAuthErr.tasklogRequests.filter((r) => r.method === 'POST').length, 0);
+
+    // Invalid non-JSON HTML 200 response from Tasklog fails cleanly and saves recovery file.
+    const htmlApp: RouteApp = {
+      async request(reqPath) {
+        if (reqPath === '/api/auth/me') return { status: 200, headers: new Headers(), data: { user: { id: 1, role: 'admin' } } };
+        return { status: 200, headers: new Headers(), data: '<html>login</html>' };
+      },
+    };
+    const htmlRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--allow-partial'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp: htmlApp,
+      deps: { fetch: createRichBacklogFetch().fetchMock },
+    });
+    assert.equal(htmlRes.code, 1);
+    assert.ok(htmlRes.err.includes('不正な応答が返りました'));
+    assert.ok(htmlRes.err.includes('一時保存しました:'));
+
+    // Multi-project push: SMALL + HUGE (>48MB) fails pre-flight with 0 POSTs.
+    const hugeText = 'x'.repeat(49 * 1024 * 1024);
+    const multiSizeFetch: BacklogFetch = async (input, init) => {
+      const url = new URL(input);
+      const apiPath = url.pathname.replace('/api/v2', '');
+      if (apiPath === '/projects/BIG') return jsonResponse({ id: 9, projectKey: 'BIG', name: 'Big', useWiki: false });
+      if (/^\/projects\/BIG\/(issueTypes|statuses|categories|versions|users|administrators|customFields)$/.test(apiPath)) {
+        return jsonResponse([]);
+      }
+      if (apiPath === '/issues/count' && url.searchParams.get('projectId[]') === '9') return jsonResponse({ count: 1 });
+      if (apiPath === '/issues' && url.searchParams.get('projectId[]') === '9') {
+        return jsonResponse([
+          { id: 900, keyId: 1, issueKey: 'BIG-1', summary: 'huge', description: hugeText, created: '2026-03-01T00:00:00Z' },
+        ]);
+      }
+      if (apiPath === '/projects/P1') return jsonResponse({ id: 10, projectKey: 'P1', name: 'P1', useWiki: false });
+      if (apiPath === '/projects/P2') return jsonResponse({ id: 11, projectKey: 'P2', name: 'P2', useWiki: false });
+      if (/^\/projects\/(P1|P2)\/(issueTypes|statuses|categories|versions|users|administrators|customFields)$/.test(apiPath)) {
+        return jsonResponse([]);
+      }
+      if (apiPath === '/issues/count') return jsonResponse({ count: 1 });
+      if (apiPath === '/issues') {
+        const pid = url.searchParams.get('projectId[]');
+        const key = pid === '10' ? 'P1' : 'P2';
+        return jsonResponse([
+          {
+            id: Number(pid) * 10,
+            keyId: 1,
+            issueKey: `${key}-1`,
+            summary: 'mid',
+            description: 'y'.repeat(26 * 1024 * 1024),
+            created: '2026-03-01T00:00:00Z',
+          },
+        ]);
+      }
+      return createRichBacklogFetch().fetchMock(input, init);
+    };
+
+    const preflightOversize = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ,BIG', '--no-comments'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp,
+      deps: { fetch: multiSizeFetch },
+    });
+    assert.equal(preflightOversize.code, 2);
+    assert.equal(preflightOversize.tasklogRequests.filter((r) => r.method === 'POST').length, 0);
+    assert.ok(preflightOversize.err.includes('BIG'));
+    assert.ok(!preflightOversize.err.includes('-o でファイルに保存'));
+
+    // Split multi-project push (>48MB combined, each <48MB) reports completed vs remaining on partial POST failure.
+    let postNum = 0;
+    const partialPostApp: RouteApp = {
+      async request(reqPath, opts) {
+        if (reqPath === '/api/auth/me') return routeApp.request(reqPath, opts);
+        postNum++;
+        if (postNum === 1) return routeApp.request(reqPath, opts);
+        return { status: 500, headers: new Headers(), data: { error: { code: 'INTERNAL_ERROR', message: 'Boom' } } };
+      },
+    };
+    const splitFail = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1,P2', '--no-comments'], {
+      env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+      routeApp: partialPostApp,
+      deps: { fetch: multiSizeFetch },
+    });
+    assert.equal(splitFail.code, 1);
+    assert.ok(splitFail.err.includes('取り込み完了済み: P1->P1'));
+    assert.ok(splitFail.err.includes('未取り込みのプロジェクト（再実行時は -p P2 を指定）: P2'));
+    assert.ok(splitFail.err.includes('一時保存しました:'));
+  });
+
+  it('supports --dry-run, --all-projects with --include-archived, and multi-project space import', async () => {
+    const { routeApp, adminApiKey } = await setupTasklogWorkspace();
+    const { fetchMock } = createRichBacklogFetch();
+
+    const dryRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--dry-run', '--json'], {
       env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
       routeApp,
       deps: { fetch: fetchMock },
     });
-    assert.equal(activeOnly.code, 0, activeOnly.err);
-    const activeParsed = JSON.parse(activeOnly.out);
-    assert.equal(activeParsed.exported.length, 1);
-    assert.equal(activeParsed.exported[0].project_key, 'PROJ');
-    assert.equal(activeParsed.exported[0].comments, 0);
+    assert.equal(dryRes.code, 0, dryRes.err);
+    assert.equal(dryRes.tasklogRequests.filter((r) => r.method === 'POST').length, 0);
+    assert.equal(JSON.parse(dryRes.out).mode, 'dry-run');
 
-    const withArchived = await runCli(
-      ['import', 'backlog', '-d', 'example.backlog.com', '--all-projects', '--include-archived', '--out', '-'],
+    const activeOnly = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--all-projects', '--no-comments', '--out', '-'], {
+      env: { BACKLOG_API_KEY: 'bkey' },
+      deps: { fetch: fetchMock },
+    });
+    assert.equal(activeOnly.code, 0, activeOnly.err);
+    const singleBundle = JSON.parse(activeOnly.out);
+    assert.equal(singleBundle.format, 'tasklog-export-v1');
+    assert.equal(singleBundle.project.project_key, 'PROJ');
+
+    const spacePush = await runCli(
+      ['import', 'backlog', '-d', 'example.backlog.com', '--all-projects', '--include-archived', '--no-comments', '--json'],
       {
-        env: { BACKLOG_API_KEY: 'bkey' },
+        env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: adminApiKey },
+        routeApp,
         deps: { fetch: fetchMock },
       }
     );
-    assert.equal(withArchived.code, 0, withArchived.err);
-    const spaceBundle = JSON.parse(withArchived.out);
-    assert.equal(spaceBundle.format, 'tasklog-space-export-v1');
-    assert.equal(spaceBundle.projects.length, 2);
+    assert.equal(spacePush.code, 0, spacePush.err);
+    const spaceRes = JSON.parse(spacePush.out);
+    assert.equal(spaceRes.imported.projects.length, 2);
+    assert.deepEqual(
+      spaceRes.imported.projects.map((p: { project: { project_key: string } }) => p.project.project_key),
+      ['PROJ', 'OLD']
+    );
   });
 });

@@ -120,6 +120,11 @@ describe('tasklog CLI: command line', () => {
     assert.deepEqual(Object.fromEntries(parsed.flags), { project: ['TASK'], 'issue-type': ['バグ'], active: [false], tags: ['a', 'b'] });
     // A value that starts with a dash is still the value of the flag before it.
     assert.deepEqual(parseArgs(['--tags', '-1'], specs).flags.get('tags'), ['-1']);
+    assert.deepEqual(parseArgs(['--active=true'], specs).flags.get('active'), [true]);
+    assert.deepEqual(parseArgs(['--active=false'], specs).flags.get('active'), [false]);
+    assert.deepEqual(parseArgs(['--active=1'], specs).flags.get('active'), [true]);
+    assert.deepEqual(parseArgs(['--active=0'], specs).flags.get('active'), [false]);
+    assert.throws(() => parseArgs(['--active=yes'], specs), /--active には true または false を指定してください/);
     assert.throws(() => parseArgs(['--nope'], specs), /不明なオプションです: --nope/);
     assert.throws(() => parseArgs(['--no-tags'], specs), /不明なオプションです: --no-tags/);
     assert.throws(() => parseArgs(['--tags'], specs), /--tags には値が必要です/);

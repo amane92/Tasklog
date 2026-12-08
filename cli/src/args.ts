@@ -49,7 +49,14 @@ export function parseArgs(argv: readonly string[], specs: readonly FlagSpec[]): 
       continue;
     }
     if (spec.boolean) {
-      add(spec.name, inline ?? true);
+      if (inline === undefined) {
+        add(spec.name, true);
+      } else {
+        const normalized = inline.trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1') add(spec.name, true);
+        else if (normalized === 'false' || normalized === '0') add(spec.name, false);
+        else throw new UsageError(`${written} には true または false を指定してください`);
+      }
       continue;
     }
     if (inline === undefined && index + 1 >= argv.length) throw new UsageError(`${written} には値が必要です`);

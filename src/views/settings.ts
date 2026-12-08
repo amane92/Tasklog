@@ -470,13 +470,13 @@ export async function renderProjectSettings(
           <div class="card">
             <div class="card-header"><span>3. Backlog からの移行（CSV / ローカル CLI）</span></div>
             <div class="card-body">
-              <p class="text-sm text-muted" style="margin-top:0;">課題のみを移す場合は、Backlog の課題一覧から出力した CSV（Shift_JIS / UTF-8）を上の「2. 課題CSVを取り込む」からそのまま読み込めます。</p>
-              <p class="text-sm text-muted">コメント・変更履歴・Wiki・親子課題・カスタム属性・メンバー構成までまとめて移す場合は、手元の端末で <code>tasklog</code> CLI を実行して Backlog API v2（読み取り専用）からポータブル JSON を書き出すか、そのまま Tasklog へ取り込みます。Backlog の API キーは手元の端末からのみ送信され、Tasklog サーバーには渡りません。</p>
-              <div class="text-xs text-muted" style="margin:8px 0 4px;">ローカルに JSON を書き出して上の「1. JSONからインポート」で取り込む場合:</div>
+              <p class="text-sm text-muted" style="margin-top:0;">課題のみを移す場合は、Backlog の課題一覧から出力した CSV（Shift_JIS / UTF-8）を上の「課題CSVを取り込む（このプロジェクトに追加）」からそのまま読み込めます。</p>
+              <p class="text-sm text-muted">コメント・変更履歴・Wiki・親子課題・カスタム属性・メンバー構成までまとめて移す場合は、手元の端末で <code>tasklog</code> CLI を実行して Backlog API v2（読み取り専用）からポータブル JSON を書き出すか、そのまま Tasklog へ取り込みます。Backlog の API キーは手元の端末からのみ送信され、Tasklog サーバーには渡りません（添付ファイル・共有ファイルの本体や関連課題リンクは含みません）。</p>
+              <div class="text-xs text-muted" style="margin:8px 0 4px;">ローカルに JSON を書き出して上の「JSONからインポート（単体 / 複数プロジェクト対応）」で取り込む場合:</div>
               <pre style="margin:0 0 10px;padding:10px;background:#f7f7f7;border:1px solid #e5e5e5;border-radius:4px;font-size:12px;overflow:auto;"><code>BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ -o proj-export.json</code></pre>
               <div class="text-xs text-muted" style="margin:0 0 4px;"><code>tasklog auth login</code> 済みの環境から直接取り込む場合:</div>
               <pre style="margin:0 0 10px;padding:10px;background:#f7f7f7;border:1px solid #e5e5e5;border-radius:4px;font-size:12px;overflow:auto;"><code>BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ</code></pre>
-              <p class="text-xs text-muted" style="margin:0;">Backlog は株式会社ヌーラボの登録商標です。</p>
+              <p class="text-xs text-muted" style="margin:0;">Backlog は株式会社ヌーラボの登録商標です。Tasklog は株式会社ヌーラボと提携・関係するものではありません。</p>
             </div>
           </div>
         </div>

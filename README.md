@@ -95,10 +95,10 @@ Tasklog は、プロジェクト全体の JSON 入出力、課題 CSV のイン�
 ### 3. Backlog からの移行
 
 1. **課題のみ（Web UI の CSV インポート）**: Backlog の課題一覧から出力した CSV（Shift_JIS / UTF-8）を、**プロジェクト設定 → インポート・エクスポート** からそのまま取り込めます。
-2. **全データ移行（ローカル CLI `tasklog import backlog`）**: コメント、状態の変更履歴（バーンダウンチャート用）、Wiki、親子課題、カスタム属性、メンバーとプロジェクト管理者権限まで移す場合は、手元の端末で `tasklog import backlog` を実行します。Backlog API v2 に対して読み取り専用（GET のみ）で動作し、Backlog の API キーは Tasklog サーバーへ送信しません。
+2. **コメントや Wiki も含めた移行（ローカル CLI `tasklog import backlog`）**: コメント、状態の変更履歴（バーンダウンチャート用）、Wiki、親子課題、カスタム属性、メンバー構成まで移す場合は、手元の端末で `tasklog import backlog` を実行します。Backlog API v2 に対して読み取り専用（GET のみ）で動作し、Backlog の API キーは Tasklog サーバーへ送信しません。
 
 ```bash
-# 対象プロジェクトの一覧を確認する
+# 参加中のプロジェクト一覧を確認する
 BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --list-projects
 
 # ローカルにポータブル JSON を書き出して Web UI から取り込む（Tasklog へのログイン不要）
@@ -107,11 +107,12 @@ BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ 
 # tasklog auth login 済みの環境から直接 Tasklog へ取り込む
 BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com -p PROJ
 
-# 参照可能な全プロジェクト（アーカイブ済みを除く）をまとめて取り込む
+# 参加中の全プロジェクト（アーカイブ済みを除く）をまとめて取り込む
 BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --all-projects
 ```
 
-- 添付ファイルや共有ファイルのバイナリ本体はポータブル JSON に含まれません。該当件数や、権限不足などで取得できなかった項目は、実行終了時に警告として一覧表示します。
+- 課題や Wiki の添付ファイル、共有ファイルの本体、関連課題のリンクはポータブル JSON に含まれません。また、Backlog 記法のテキストは変換せずそのまま取り込みます。
+- 権限不足などで一部のコメントや Wiki を取得できなかった場合は警告を表示し、`--allow-partial` を指定しない限り直接取り込みを中断します。
 - Backlog は株式会社ヌーラボの登録商標です。Tasklog は株式会社ヌーラボと提携・関係するものではありません。
 
 ### 4. REST API / `tasklog` CLI を用いた投入
