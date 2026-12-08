@@ -15,8 +15,24 @@ function headersFor(connection: Connection): Record<string, string> {
   return { 'X-API-Key': connection.apiKey, 'User-Agent': `tasklog-cli/${VERSION}` };
 }
 
-/** Sends a request to the server as it is without forwarding credentials or bodies across origin redirects. */
-export async function fetchFrom(connection: Connection, path: string, init: RequestInit = {}): Promise<Response> {
+/** Sends a request to the server as it is, or rejects cross-origin redirects when `sameOriginOnly` is enabled. */
+export async function fetchFrom(
+  connection: Connection,
+  path: string,
+  init: RequestInit = {},
+  options?: { sameOriginOnly?: boolean }
+): Promise<Response> {
+  if (!options?.sameOriginOnly) {
+    const target = new URL(path, connection.url);
+    try {
+      return await fetch(target, {
+        ...init,
+        headers: { ...headersFor(connection), ...(init.headers as Record<string, string> | undefined) },
+      });
+    } catch (err) {
+      throw new ConnectionError(target.origin, err);
+    }
+  }
   let target = new URL(path, connection.url);
   const origin = target.origin;
   for (let hops = 0; ; hops++) {
@@ -48,7 +64,7 @@ export async function fetchFrom(connection: Connection, path: string, init: Requ
 }
 
 /** Calls the API of a Tasklog server over HTTP with an API key. */
-export function httpTransport(connection: Connection): Transport {
+export function httpTransport(connection: Connection, options?: { sameOriginOnly?: boolean }): Transport {
   return async (request) => {
     const query = new URLSearchParams(request.query).toString();
     const init: RequestInit = { method: request.method, headers: { Accept: 'application/json' } };
@@ -56,7 +72,7 @@ export function httpTransport(connection: Connection): Transport {
       init.headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
       init.body = JSON.stringify(request.body);
     }
-    const response = await fetchFrom(connection, query ? `${request.path}?${query}` : request.path, init);
+    const response = await fetchFrom(connection, query ? `${request.path}?${query}` : request.path, init, options);
     const text = await response.text();
     if (!(response.headers.get('Content-Type') ?? '').includes('application/json')) return { status: response.status, data: text };
     try {

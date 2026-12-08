@@ -40,6 +40,7 @@ async function runCli(argv: string[], options: RunOpts = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const tasklogRequests: ApiRequest[] = [];
+  const connectOptions: Array<{ sameOriginOnly?: boolean } | undefined> = [];
   const answers = [...(options.answers ?? [])];
   const io: Io = {
     env: { TASKLOG_CONFIG: path.join(scratch, 'missing-config.json'), TMPDIR: scratch, ...options.env },
@@ -52,7 +53,8 @@ async function runCli(argv: string[], options: RunOpts = {}) {
       yield* (options.input ?? '').split('\n');
     },
     ask: () => Promise.resolve(answers.shift() ?? ''),
-    connect(connection: Connection): Transport {
+    connect(connection: Connection, connectOpts?: { sameOriginOnly?: boolean }): Transport {
+      connectOptions.push(connectOpts);
       return async (req) => {
         tasklogRequests.push(req);
         if (!options.routeApp) return { status: 200, data: { user: { id: 1, role: 'admin' } } };
@@ -93,7 +95,7 @@ async function runCli(argv: string[], options: RunOpts = {}) {
   } else {
     code = await main(argv, io);
   }
-  return { code, out: out.join('\n'), err: err.join('\n'), tasklogRequests };
+  return { code, out: out.join('\n'), err: err.join('\n'), tasklogRequests, connectOptions };
 }
 
 async function setupWorkspace() {
@@ -126,6 +128,8 @@ function createRichBacklogFetch(opts: { wikiForbidden?: boolean } = {}) {
               { field: 'attachment', originalValue: null, newValue: null, attachmentInfo: { id: 1, name: 'spec.png' } },
               { field: 'notification', originalValue: null, newValue: null, notificationInfo: { type: 'issue.comment' } },
               { field: 'customText', originalValue: '', newValue: '追跡値' },
+              { field: 'status', originalValue: '10', newValue: '4', attributeInfo: { id: 11 } },
+              { field: 'customField', originalValue: '', newValue: 'B', attributeInfo: { id: 12 } },
             ]
           : [],
     createdUser:
@@ -290,6 +294,8 @@ describe('tasklog import backlog CLI', () => {
       ['-p', 'A', '--dry-run=yes'],
       ['-p', 'A', '--invite-role', 'admin'],
       ['-p', 'A', '-o', badDir],
+      ['-p', 'AA', '--no-push'],
+      ['-p', 'AA', '--push=false'],
       ['--list-projects', '--invite-role', 'member'],
       ['--include-archived', '-p', 'A'],
       [],
@@ -302,6 +308,18 @@ describe('tasklog import backlog CLI', () => {
       assert.equal(res.code, 2, args.join(' '));
       assert.equal(called, false);
     }
+    let envCalled = false;
+    const envTargetErr = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--target-key', 'MOVED'], {
+      env: {
+        BACKLOG_API_KEY: 'bkey',
+        BACKLOG_PROJECT_KEY: 'AA,BB',
+        TASKLOG_URL: 'https://tasklog.test',
+        TASKLOG_API_KEY: 'pk_test',
+      },
+      deps: { fetch: async () => ((envCalled = true), jsonRes([])) },
+    });
+    assert.equal(envTargetErr.code, 2);
+    assert.equal(envCalled, false);
 
     const { sqlite, routeApp } = await setupWorkspace();
     let calls = 0;
@@ -345,23 +363,38 @@ describe('tasklog import backlog CLI', () => {
       'https://x.test?apiKey=*** (***)'
     );
     const realFetch = globalThis.fetch;
-    const seenUrls: string[] = [];
+    const seenCalls: Array<{ url: string; redirect?: RequestInit['redirect'] }> = [];
     try {
-      globalThis.fetch = (async (input: RequestInfo | URL) => (
-        seenUrls.push(String(input)),
-        new Response('', { status: 307, headers: { Location: 'https://attacker.example/steal' } })
-      )) as typeof fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        seenCalls.push({ url: String(input), redirect: init?.redirect });
+        if (init?.redirect === 'manual') {
+          return new Response('', { status: 307, headers: { Location: 'https://attacker.example/steal' } });
+        }
+        return jsonRes({ ok: true });
+      }) as typeof fetch;
       await assert.rejects(
-        () => fetchFrom({ url: 'https://tasklog.test', apiKey: 'pk_secret' }, '/api/auth/me', { method: 'POST', body: '{}' }),
-        /リダイレクト先へ認証情報を転送できません/
+        () =>
+          fetchFrom(
+            { url: 'https://tasklog.test', apiKey: 'pk_secret' },
+            '/api/auth/me',
+            { method: 'POST', body: '{}' },
+            { sameOriginOnly: true }
+          ),
+        (e) => e instanceof ConnectionError && /リダイレクト先へ認証情報を転送できません/.test(e.message)
       );
-      assert.deepEqual(seenUrls, ['https://tasklog.test/api/auth/me']);
+      assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/auth/me', redirect: 'manual' }]);
+
+      seenCalls.length = 0;
+      const compatRes = await fetchFrom({ url: 'https://tasklog.test', apiKey: 'pk_secret' }, '/api/issues/PROJ-1');
+      assert.equal(compatRes.status, 200);
+      assert.deepEqual(seenCalls, [{ url: 'https://tasklog.test/api/issues/PROJ-1', redirect: undefined }]);
     } finally {
       globalThis.fetch = realFetch;
     }
 
     let redirectCalls = 0;
     const redirectRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '--list-projects'], {
+      env: { BACKLOG_API_KEY: '' },
       canPrompt: true,
       answers: [secret],
       deps: {
@@ -485,6 +518,13 @@ describe('tasklog import backlog CLI', () => {
     assert.equal(bundle.issues[0].comments[11].change_log[0].new, '未設定');
     assert.equal(bundle.issues[0].comments[11].change_log[1].new, 'spec.png');
     assert.equal(bundle.issues[0].comments[11].change_log[2].new, 'issue.comment');
+    assert.deepEqual(bundle.issues[0].comments[11].change_log[4], {
+      field: 'custom_fields_json',
+      label: 'status (ID:11)',
+      old: '10',
+      new: '4',
+    });
+    assert.equal(bundle.issues[0].comments[11].change_log[5].label, 'customField (ID:12)');
 
     const proj = sqlite.prepare("SELECT id FROM projects WHERE project_key = 'PROJ'").get() as { id: number };
     assert.equal(
@@ -591,13 +631,15 @@ describe('tasklog import backlog CLI', () => {
       },
     });
     assert.equal(unlinkedRes.code, 0, unlinkedRes.err);
+    const unlinkedRow = sqlite
+      .prepare("SELECT c.created_by, c.content FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.issue_key = 'PROJ_C-1'")
+      .get() as { created_by: number; content: string };
+    assert.equal(unlinkedRow.created_by, adminId);
+    assert.ok(unlinkedRow.content.startsWith('[投稿者: 佐藤 花子]\n名前一致テスト'));
+    assert.ok(unlinkedRes.connectOptions.length > 0);
     assert.equal(
-      (
-        sqlite
-          .prepare("SELECT c.created_by FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE i.issue_key = 'PROJ_C-1'")
-          .get() as { created_by: number }
-      ).created_by,
-      adminId
+      unlinkedRes.connectOptions.every((o) => o?.sameOriginOnly === true),
+      true
     );
   });
 
@@ -623,16 +665,18 @@ describe('tasklog import backlog CLI', () => {
     assert.equal(allowed.code, 0, allowed.err);
     assert.equal(JSON.parse(allowed.out).partial, true);
 
-    assert.equal(
-      (
-        await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--allow-partial'], {
-          env,
-          routeApp,
-          deps: { fetch: async (i, init) => (new URL(i).pathname.endsWith('/wikis/1') ? jsonRes({}) : partialFetch(i, init)) },
-        })
-      ).code,
-      1
-    );
+    for (const badWiki of [{}, { id: 1, name: 'Home' }]) {
+      assert.equal(
+        (
+          await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'PROJ', '--allow-partial'], {
+            env,
+            routeApp,
+            deps: { fetch: async (i, init) => (new URL(i).pathname.endsWith('/wikis/1') ? jsonRes(badWiki) : partialFetch(i, init)) },
+          })
+        ).code,
+        1
+      );
+    }
 
     const badApp: RouteApp = {
       async request(p) {
@@ -732,6 +776,74 @@ describe('tasklog import backlog CLI', () => {
     assert.deepEqual(
       JSON.parse(spaceRes.out).imported.projects.map((p: { project: { project_key: string } }) => p.project.project_key),
       ['PROJ', 'OLD']
+    );
+
+    // Streaming -o - shares Search 1,000ms pacing across projects; -o <file> --no-push writes without Tasklog requests.
+    let nowMs = 0;
+    const sleeps: number[] = [];
+    const stdoutRes = await runCli(['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1,P2', '-o', '-', '--no-comments'], {
+      env: { BACKLOG_API_KEY: 'bkey' },
+      deps: {
+        fetch: makeProjFetch(0),
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          nowMs += ms;
+        },
+        now: () => nowMs,
+      },
+    });
+    assert.equal(stdoutRes.code, 0, stdoutRes.err);
+    assert.equal(stdoutRes.tasklogRequests.length, 0);
+    assert.deepEqual(
+      JSON.parse(stdoutRes.out).projects.map((p: { project: { project_key: string } }) => p.project.project_key),
+      ['P1', 'P2']
+    );
+    assert.deepEqual(sleeps, [1000, 1000, 1000]);
+
+    const noPushFile = path.join(scratch, 'no-push.json');
+    const noPushRes = await runCli(
+      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1', '-o', noPushFile, '--no-push', '--no-comments'],
+      {
+        env: { BACKLOG_API_KEY: 'bkey' },
+        deps: { fetch: makeProjFetch(0) },
+      }
+    );
+    assert.equal(noPushRes.code, 0, noPushRes.err);
+    assert.equal(noPushRes.tasklogRequests.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(noPushFile, 'utf8')).project.project_key, 'P1');
+
+    // Cross-project role reconciliation preserves member global role even under --invite-role guest when P1 comes first.
+    const cross = await setupWorkspace();
+    const aliceUser = { id: 950, userId: 'alice', name: 'Alice', mailAddress: 'alice@example.test', roleType: 2 };
+    const crossFetch: BacklogFetch = async (input, init) => {
+      const p = new URL(input).pathname.replace('/api/v2', '');
+      if (p === '/projects/P1/users' || p === '/projects/P2/users') return jsonRes([aliceUser]);
+      if (p === '/projects/P2/administrators') return jsonRes([aliceUser]);
+      return makeProjFetch(0)(input, init);
+    };
+    const crossRes = await runCli(
+      ['import', 'backlog', '-d', 'example.backlog.com', '-p', 'P1,P2', '--invite-role', 'guest', '--no-comments', '--json'],
+      {
+        env: { BACKLOG_API_KEY: 'bkey', TASKLOG_URL: 'https://tasklog.test', TASKLOG_API_KEY: cross.adminApiKey },
+        routeApp: cross.routeApp,
+        deps: { fetch: crossFetch },
+      }
+    );
+    assert.equal(crossRes.code, 0, crossRes.err);
+    const aliceRow = cross.sqlite.prepare("SELECT id, role FROM users WHERE email = 'alice@example.test'").get() as {
+      id: number;
+      role: string;
+    };
+    assert.equal(aliceRow.role, 'member');
+    assert.equal(
+      (
+        cross.sqlite
+          .prepare(
+            "SELECT pm.role FROM project_members pm JOIN projects p ON p.id = pm.project_id WHERE p.project_key = 'P2' AND pm.user_id = ?"
+          )
+          .get(aliceRow.id) as { role: string }
+      ).role,
+      'admin'
     );
   });
 });

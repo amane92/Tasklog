@@ -23,7 +23,7 @@ export interface Io {
   inputLines(): AsyncIterable<string>;
   /** Asks a question on the terminal. A hidden answer is not echoed. */
   ask(question: string, hidden?: boolean): Promise<string>;
-  connect(connection: Connection): Transport;
+  connect(connection: Connection, options?: { sameOriginOnly?: boolean }): Transport;
   /** Fetches a response as it is, for the downloads the JSON transport cannot carry. */
   fetch(connection: Connection, path: string): Promise<Response>;
 }

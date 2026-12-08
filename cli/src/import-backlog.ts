@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, mkdirSync, openSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ApiError, UsageError, callOperation, send } from '../../spec/client.ts';
@@ -152,6 +153,8 @@ export function normalizeBacklogOrigin(raw: string): { origin: string; host: str
 }
 
 function createBacklogClient(origin: string, apiKey: string, io: Io, deps: BacklogImportDeps): BacklogGet {
+  let nextSearchAt = 0;
+  const isSearch = (p: string) => p.startsWith('/issues?') || p.startsWith('/issues/count?') || p.startsWith('/wikis?');
   const rateWaitMs = (h: Headers): number => {
     const ra = Number(h.get('Retry-After'));
     if (Number.isFinite(ra) && ra > 0) return Math.min(Math.max(ra * 1000, 1_000), 120_000);
@@ -160,6 +163,11 @@ function createBacklogClient(origin: string, apiKey: string, io: Io, deps: Backl
     return 60_000;
   };
   return async (apiPath: string): Promise<unknown> => {
+    if (isSearch(apiPath)) {
+      const wait = nextSearchAt - deps.now();
+      if (wait > 0) await deps.sleep(wait);
+      nextSearchAt = Math.max(nextSearchAt, deps.now() + 1_000);
+    }
     const url = `${origin}/api/v2${apiPath}`;
     for (let retries = 0, rateWaits = 0; ;) {
       let res: Response;
@@ -364,7 +372,8 @@ function buildMembers(
   const nonMemberLabel = (u: unknown) => {
     if (!isRecord(u)) return null;
     const uid = asNumber(u.id);
-    return uid !== null && users.has(String(uid)) ? null : displayName(u, uid !== null ? String(uid) : '') || null;
+    const member = uid !== null ? users.get(String(uid)) : undefined;
+    return member && member.email ? null : displayName(u, uid !== null ? String(uid) : '') || null;
   };
   return { users, userNameById, recordName, memberRef, nonMemberLabel };
 }
@@ -455,7 +464,6 @@ async function exportProject(
   const seenIssues = new Set<number>();
   let hitGuard = false;
   for (let page = 0; page < 10_000; page++) {
-    if (page > 0) await deps.sleep(1_000);
     const batch = getArr(`/issues?projectId[]=${projId}&count=100&offset=${page * 100}&sort=created&order=asc`);
     const rows = await batch;
     if (rows.length === 0) break;
@@ -537,21 +545,24 @@ async function exportProject(
               .filter(isRecord)
               .map((entry) => {
                 const rawField = asString(entry.field).trim();
-                const mapped = CHANGE_LOG_FIELDS[rawField];
+                const attrId = isRecord(entry.attributeInfo) ? asNumber(entry.attributeInfo.id) : null;
+                const mapped = attrId === null ? CHANGE_LOG_FIELDS[rawField] : undefined;
+                const valField = attrId === null ? rawField : '';
                 const [rawOld, rawNew] = [asString(entry.originalValue).trim(), asString(entry.newValue).trim()];
                 const info =
                   (isRecord(entry.attachmentInfo) ? asString(entry.attachmentInfo.name).trim() : '') ||
                   (isRecord(entry.notificationInfo) ? asString(entry.notificationInfo.type).trim() : '');
                 return {
                   field: mapped?.[0] ?? 'custom_fields_json',
-                  label: mapped?.[1] ?? (rawField || '変更'),
-                  old: resolveVal(rawOld, rawField),
-                  new: !rawOld && !rawNew && info ? info : resolveVal(rawNew, rawField),
+                  label: mapped?.[1] ?? (attrId !== null ? `${rawField || 'カスタム属性'} (ID:${attrId})` : rawField || '変更'),
+                  old: resolveVal(rawOld, valField),
+                  new: !rawOld && !rawNew && info ? info : resolveVal(rawNew, valField),
                 };
               });
+            const hasLinkableEmail = authorRef !== null && Boolean(members.users.get(authorRef)?.email);
             const rawContent = asString(c.content);
             const content =
-              authorRef === null && authorName
+              !hasLinkableEmail && authorName
                 ? rawContent
                   ? `[投稿者: ${authorName}]\n${rawContent}`
                   : `[変更者: ${authorName}]`
@@ -560,7 +571,7 @@ async function exportProject(
               comments.push({
                 content,
                 change_log: changeLog,
-                author: authorRef !== null && members.users.get(authorRef)?.email ? authorName : '',
+                author: hasLinkableEmail ? authorName : '',
                 author_ref: authorRef,
                 created_at: bTime(c.created),
               });
@@ -640,7 +651,7 @@ async function exportProject(
     try {
       const detail = await bGet(`/wikis/${wid}`);
       const name = isRecord(detail) ? asString(detail.name).trim() : '';
-      if (!isRecord(detail) || !name)
+      if (!isRecord(detail) || !name || typeof detail.content !== 'string')
         throw new ApiError(502, 'BACKLOG_API_ERROR', `Backlog API (/wikis/${wid}): Wiki 詳細の形式が不正です`);
       if (asArray(detail.attachments).length > 0 || asArray(detail.sharedFiles).length > 0) wikiFiles++;
       wikis.push({
@@ -686,17 +697,38 @@ async function exportProject(
   };
 }
 
-function writeJsonFileAtomic(outPath: string, text: string): void {
+function* serializeBundlesJson(bundles: readonly ProjectBundle[], exportedAt: string, origin: string, pretty: boolean): Iterable<string> {
+  if (bundles.length === 1) {
+    yield JSON.stringify(bundles[0], null, pretty ? 2 : undefined);
+    return;
+  }
+  if (pretty) {
+    yield `{\n  "format": "tasklog-space-export-v1",\n  "exported_at": ${JSON.stringify(exportedAt)},\n  "source": ${JSON.stringify(origin)},\n  "projects": [`;
+    for (let i = 0; i < bundles.length; i++) yield `    ${JSON.stringify(bundles[i])}${i + 1 < bundles.length ? ',' : ''}`;
+    yield '  ]\n}';
+    return;
+  }
+  yield `{"format":"tasklog-space-export-v1","exported_at":${JSON.stringify(exportedAt)},"source":${JSON.stringify(origin)},"projects":[`;
+  for (let i = 0; i < bundles.length; i++) yield `${JSON.stringify(bundles[i])}${i + 1 < bundles.length ? ',' : ''}`;
+  yield ']}';
+}
+
+function writeAtomicChunks(outPath: string, chunks: Iterable<string>): void {
   const resolved = path.resolve(outPath);
   const dir = path.dirname(resolved);
   mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, `.${path.basename(resolved)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const tmpPath = path.join(dir, `.${path.basename(resolved)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`);
+  const fd = openSync(tmpPath, 'wx', 0o600);
+  let closed = false;
   try {
-    writeFileSync(tmpPath, `${text}\n`, { mode: 0o600 });
+    for (const chunk of chunks) writeSync(fd, `${chunk}\n`);
+    closeSync(fd);
+    closed = true;
     chmodSync(tmpPath, 0o600);
     renameSync(tmpPath, resolved);
   } catch (err) {
-    rmSync(tmpPath, { force: true });
+    if (!closed) closeSync(fd);
+    unlinkSync(tmpPath);
     throw err;
   }
 }
@@ -705,22 +737,23 @@ function saveRecovery(bundles: readonly ProjectBundle[], exportedAt: string, ori
   const dir = io.env.TMPDIR || os.tmpdir();
   const singlePath = path.join(dir, `tasklog-backlog-recovery-${nowMs}.json`);
   try {
-    const serialized = bundles.map((b) => JSON.stringify(b));
-    const totalBytes = serialized.reduce((sum, s) => sum + Buffer.byteLength(s, 'utf8'), 0);
+    let totalBytes = 0;
+    if (bundles.length > 1) {
+      for (const b of bundles) {
+        totalBytes += Buffer.byteLength(JSON.stringify(b), 'utf8');
+        if (totalBytes > MAX_UPLOAD_BYTES) break;
+      }
+    }
     if (bundles.length > 1 && totalBytes > MAX_UPLOAD_BYTES) {
       const pattern = path.join(dir, `tasklog-backlog-recovery-${nowMs}-<KEY>.json`);
       bundles.forEach((b, idx) => {
         const safeKey = b.project.project_key.replace(/[^A-Za-z0-9_-]/g, '_') || String(idx);
-        writeJsonFileAtomic(path.join(dir, `tasklog-backlog-recovery-${nowMs}-${safeKey}.json`), serialized[idx]);
+        writeAtomicChunks(path.join(dir, `tasklog-backlog-recovery-${nowMs}-${safeKey}.json`), [JSON.stringify(b)]);
       });
       io.err(`エラー前に取得した未取り込みデータをプロジェクト別に一時保存しました: ${pattern}`);
       return dir;
     }
-    const text =
-      bundles.length === 1
-        ? serialized[0]
-        : JSON.stringify({ format: 'tasklog-space-export-v1', exported_at: exportedAt, source: origin, projects: bundles });
-    writeJsonFileAtomic(singlePath, text);
+    writeAtomicChunks(singlePath, serializeBundlesJson(bundles, exportedAt, origin, false));
     io.err(`エラー前に取得した未取り込みデータを一時保存しました: ${singlePath}`);
     return singlePath;
   } catch (err) {
@@ -801,8 +834,10 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   ];
   const targetKey = rawTargetKey !== undefined ? rawTargetKey.trim().toUpperCase() : undefined;
 
+  const pushExplicitFalse = parsed.flags.has('push') && !pushFlag;
+  const hasCliProjects = projectKeys.length > 0;
   const hasExportOpts =
-    projectKeys.length > 0 ||
+    hasCliProjects ||
     allProjects ||
     includeArchived ||
     includeViewers ||
@@ -810,16 +845,31 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
     parsed.flags.has('comments') ||
     parsed.flags.has('invite-role') ||
     outPath !== undefined ||
-    pushFlag ||
+    parsed.flags.has('push') ||
     dryRun ||
     rawTargetKey !== undefined ||
     rawTargetName !== undefined;
+  if (!listProjects && !allProjects && projectKeys.length === 0) {
+    const envKeys = (io.env.BACKLOG_PROJECT_KEY ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (envKeys.length > 0) projectKeys.push(...new Set(envKeys));
+  }
   for (const [bad, msg] of [
     [listProjects && hasExportOpts, '--list-projects には -d / --api-key / --json 以外の移行オプションを同時に指定できません'],
     [dryRun && (outPath !== undefined || pushFlag), '--dry-run は --out / --push と同時に指定できません'],
+    [
+      pushExplicitFalse && outPath === undefined && !dryRun,
+      '--no-push（または --push=false）を指定する場合は --out または --dry-run を指定してください',
+    ],
     [outPath === '-' && (pushFlag || jsonMode), '--out -（標準出力）と --push / --json は同時に指定できません'],
     [includeArchived && !allProjects, '--include-archived は --all-projects と一緒に指定してください'],
-    [allProjects && projectKeys.length > 0, '-p と --all-projects は同時に指定できません'],
+    [allProjects && hasCliProjects, '-p と --all-projects は同時に指定できません'],
+    [
+      !listProjects && !allProjects && projectKeys.length === 0,
+      '移行する Backlog プロジェクトキーを -p（または --all-projects / --list-projects）で指定してください',
+    ],
     [
       targetKey !== undefined && !/^[A-Z0-9_]{2,20}$/.test(targetKey),
       '--target-key は 2〜20 文字の英大文字・数字・アンダースコア（例: PROJ_NEW）で指定してください',
@@ -831,16 +881,6 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
   ] as const)
     if (bad) throw new UsageError(msg);
 
-  if (!listProjects && !allProjects && projectKeys.length === 0) {
-    const envKeys = (io.env.BACKLOG_PROJECT_KEY ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (envKeys.length === 0)
-      throw new UsageError('移行する Backlog プロジェクトキーを -p（または --all-projects / --list-projects）で指定してください');
-    projectKeys.push(...new Set(envKeys));
-  }
-
   const { origin, host, hostname } = normalizeBacklogOrigin(flagValue(parsed, 'domain') ?? io.env.BACKLOG_DOMAIN ?? '');
   if (outPath !== undefined && outPath !== '-') {
     const resolved = path.resolve(outPath);
@@ -848,31 +888,33 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
       if (statSync(resolved, { throwIfNoEntry: false })?.isDirectory())
         throw new UsageError(`出力先にディレクトリは指定できません: ${outPath}`);
       mkdirSync(path.dirname(resolved), { recursive: true });
-      const probe = path.join(path.dirname(resolved), `.${path.basename(resolved)}.probe-${process.pid}-${Date.now()}`);
-      writeFileSync(probe, '', { mode: 0o600 });
-      rmSync(probe, { force: true });
+      const probe = path.join(path.dirname(resolved), `.${path.basename(resolved)}.probe-${process.pid}-${randomBytes(8).toString('hex')}`);
+      const fd = openSync(probe, 'wx', 0o600);
+      closeSync(fd);
+      unlinkSync(probe);
     } catch (err) {
       if (err instanceof UsageError) throw err;
       throw new UsageError(`出力先へ書き込めません: ${outPath}（${err instanceof Error ? err.message : String(err)}）`);
     }
   }
 
-  const connection = !listProjects && !dryRun && (pushFlag || outPath === undefined) ? requireConnection(io.env) : undefined;
+  const shouldPush = !listProjects && !dryRun && !pushExplicitFalse && (pushFlag || outPath === undefined);
+  const connection = shouldPush ? requireConnection(io.env) : undefined;
   if (connection) {
-    const me = await send(io.connect(connection), { method: 'GET', path: '/api/auth/me', query: {} });
+    const me = await send(io.connect(connection, { sameOriginOnly: true }), { method: 'GET', path: '/api/auth/me', query: {} });
     if (!isRecord(me) || !isRecord(me.user))
       throw new ApiError(401, 'UNAUTHORIZED', 'Tasklog サーバーの認証確認に失敗しました（URL と API キーを確認してください）');
     if (asString(me.user.role) === 'guest') throw new UsageError('Tasklog のゲストアカウントではプロジェクトをインポートできません');
   }
 
   const apiKeyFlag = flagValue(parsed, 'api-key');
+  const envApiKey = (io.env.BACKLOG_API_KEY ?? '').trim();
   const apiKey = (
     apiKeyFlag === '-'
       ? await io.readInput()
       : apiKeyFlag !== undefined
         ? apiKeyFlag
-        : (io.env.BACKLOG_API_KEY ??
-          ((io.canPrompt ?? io.interactive) ? await io.ask('Backlog API キー（入力は表示されません）: ', true) : ''))
+        : envApiKey || ((io.canPrompt ?? io.interactive) ? await io.ask('Backlog API キー（入力は表示されません）: ', true) : '')
   ).trim();
   if (!apiKey) throw new UsageError('Backlog API キーを BACKLOG_API_KEY、--api-key、または対話入力で指定してください');
   if (!isStdHost(hostname)) io.err(`注意: 標準の Backlog ドメイン以外のホスト (${host}) へ接続します`);
@@ -922,24 +964,37 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
       )
     );
   }
+  // Reconcile global account roles across projects so order never demotes a user who is a member in another project.
+  const memberRefs = new Set<string>();
+  const memberEmails = new Set<string>();
+  for (const b of bundles) {
+    for (const u of b.users) {
+      if (u.role === 'member') {
+        memberRefs.add(u.ref);
+        if (u.email) memberEmails.add(u.email);
+      }
+    }
+  }
+  for (const b of bundles) {
+    for (const u of b.users) {
+      if (memberRefs.has(u.ref) || (u.email && memberEmails.has(u.email))) u.role = 'member';
+    }
+  }
+
   const exportedAt = new Date(deps.now()).toISOString();
   for (const b of bundles) b.exported_at = exportedAt;
   for (const w of warnings) io.err(`警告: ${w}`);
   for (const n of notes) io.err(`補足: ${n}`);
 
   if (outPath === '-') {
-    const payload =
-      bundles.length === 1 ? bundles[0] : { format: 'tasklog-space-export-v1', exported_at: exportedAt, source: origin, projects: bundles };
-    io.out(JSON.stringify(payload, null, 2));
+    for (const chunk of serializeBundlesJson(bundles, exportedAt, origin, true)) io.out(chunk);
     return 0;
   }
 
   const bodySizes =
     outPath !== undefined || connection ? bundles.map((b) => Buffer.byteLength(JSON.stringify(toImportBody(b)), 'utf8')) : [];
   if (outPath !== undefined) {
-    const payload =
-      bundles.length === 1 ? bundles[0] : { format: 'tasklog-space-export-v1', exported_at: exportedAt, source: origin, projects: bundles };
-    writeJsonFileAtomic(outPath, JSON.stringify(payload, null, 2));
+    writeAtomicChunks(outPath, serializeBundlesJson(bundles, exportedAt, origin, true));
     if (bodySizes.reduce((a, b) => a + b, 0) > MAX_UPLOAD_BYTES)
       io.err('注意: 書き出した JSON が 50MB に近いか超えているため Web UI 取込で 413 エラーになる場合があります');
   }
@@ -982,7 +1037,7 @@ export async function importBacklog(argv: readonly string[], io: Io, deps: Backl
     const importOp = OPERATIONS.find((op) => op.id === 'migration.jsonImport');
     if (!importOp) throw new UsageError('migration.jsonImport 操作が見つかりません');
     io.err('Tasklog へインポート中...');
-    const transport = io.connect(connection);
+    const transport = io.connect(connection, { sameOriginOnly: true });
     const succeeded: { sourceKey: string; item: ReturnType<typeof parseImportResult> }[] = [];
     for (let i = 0; i < bundles.length; i++) {
       io.err(`Tasklog へ送信中: ${bundles[i].project.project_key}...`);
