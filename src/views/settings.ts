@@ -158,16 +158,16 @@ export async function renderProjectSettings(
       const currentTheme = p.theme || 'indigo';
       bodyHtml = `
         <h2 style="margin:0 0 6px;font-size:17px;">テーマ</h2>
-        <p class="text-sm text-muted mb-3">プロジェクトごとにサイドバーとアクセントカラーを選択できます（クリックで即座に反映されます）。</p>
+        <p class="text-sm text-muted mb-3">プロジェクトごとにアクセントカラーを選択できます（クリックで即座に反映されます）。</p>
         <div class="theme-swatch-grid">
           ${state.themes
             .map(
               (t) => `
             <button type="button" class="theme-swatch-card ${currentTheme === t.id ? 'active' : ''}" data-pick-theme="${t.id}">
               <div class="theme-swatch-preview">
-                <div style="width:36%;background:${t.sidebar};"></div>
-                <div style="flex:1;background:#f0f0f0;display:flex;flex-direction:column;">
-                  <div style="height:12px;background:${t.header || `color-mix(in srgb, ${t.sidebar} 8%, #fff)`};border-bottom:1px solid #d9d9d9;"></div>
+                <div style="width:36%;background:#fff;border-right:1px solid #dee2e6;padding:4px 4px 0;"><div style="width:8px;height:8px;border-radius:2px;background:${t.sidebar};margin-bottom:6px;"></div><div style="height:8px;border-radius:2px;background:color-mix(in srgb, ${t.sidebar} 30%, #fff);"></div></div>
+                <div style="flex:1;background:#f1f3f5;display:flex;flex-direction:column;">
+                  <div style="height:12px;background:#fff;border-bottom:1px solid #dee2e6;"></div>
                   <div style="flex:1;padding:6px;"><div style="height:8px;width:65%;background:#fff;border:1px solid #dcdcdc;border-radius:2px;"></div></div>
                 </div>
               </div>
