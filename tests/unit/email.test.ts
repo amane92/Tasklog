@@ -407,6 +407,7 @@ describe('inbound mail sender checks', () => {
     const parsed = (html: string) => inboundFromParsed({ from: 'a@x', to: 'b@y' }, { subject: 's', html, headers: [] });
     assert.equal(parsed('<'.repeat(2_000_000)).text, '<'.repeat(200_000));
     assert.equal(parsed('<a'.repeat(1_000_000)).text, '<a'.repeat(100_000));
+    assert.equal(parsed('<<script>script>alert(1)<</script>/script>').text, 'script>alert(1)/script>');
     assert.equal(parsed('<p>一行目</p><div>二行目<br/>三行目</div> a <> b &amp; <b>c</b>').text, '一行目\n二行目\n三行目\n a <> b & c');
   });
 });
