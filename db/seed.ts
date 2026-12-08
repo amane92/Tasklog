@@ -188,8 +188,8 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
       due: addDays(7),
       est: 8,
       act: null,
-      summary: 'Backlogデータ移行ツール（API直接移行 + Chrome拡張）',
-      desc: 'Backlog API v2からの直接インポートと、Chrome拡張からのJSONエクスポート/インポートを両対応する。',
+      summary: 'プロジェクトデータのインポート・エクスポート機能',
+      desc: 'JSON ファイルでのデータ書き出し・読み込みと、CSV ファイルからの課題取り込みに対応する。',
     },
     {
       type: '要望',

@@ -1,7 +1,7 @@
 {
   "name": "tasklog",
   "version": "2.0.0",
-  "description": "Self-hosted open-source Backlog alternative built for Cloudflare Workers, D1, and R2 with GitHub integration and Backlog migration tools.",
+  "description": "Self-hosted project management for Cloudflare Workers, D1 and R2: issues, boards, Gantt charts, wiki and files.",
   "type": "module",
   "license": "MIT",
   "scripts": {
@@ -22,7 +22,6 @@
     "postinstall": "void prepare"
   },
   "keywords": [
-    "backlog-alternative",
     "project-management",
     "issue-tracker",
     "gantt",
