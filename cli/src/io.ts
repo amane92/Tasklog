@@ -15,6 +15,8 @@ export interface Io {
   err(text: string): void;
   /** A person is at the terminal, so questions can be asked. */
   interactive: boolean;
+  /** Standard input is a TTY with an attached terminal on stdout or stderr. */
+  canPrompt?: boolean;
   /** Everything on standard input. */
   readInput(): Promise<string>;
   /** Standard input, line by line. */

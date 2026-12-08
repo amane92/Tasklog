@@ -51,7 +51,8 @@ export function terminalIo(): Io {
     env: process.env,
     out: (text) => void process.stdout.write(`${text}\n`),
     err: (text) => void process.stderr.write(`${text}\n`),
-    interactive: Boolean(process.stdin.isTTY && (process.stdout.isTTY || process.stderr.isTTY)),
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    canPrompt: Boolean(process.stdin.isTTY && (process.stdout.isTTY || process.stderr.isTTY)),
     async readInput() {
       let text = '';
       process.stdin.setEncoding('utf8');

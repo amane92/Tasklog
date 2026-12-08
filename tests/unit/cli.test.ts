@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseArgs } from '../../cli/src/args.ts';
+import { flagOn, parseArgs } from '../../cli/src/args.ts';
 import type { Connection, Io } from '../../cli/src/io.ts';
 import { main } from '../../cli/src/main.ts';
 import { describe as describeValue, displayWidth, renderTable } from '../../cli/src/output.ts';
@@ -120,11 +120,18 @@ describe('tasklog CLI: command line', () => {
     assert.deepEqual(Object.fromEntries(parsed.flags), { project: ['TASK'], 'issue-type': ['バグ'], active: [false], tags: ['a', 'b'] });
     // A value that starts with a dash is still the value of the flag before it.
     assert.deepEqual(parseArgs(['--tags', '-1'], specs).flags.get('tags'), ['-1']);
-    assert.deepEqual(parseArgs(['--active=true'], specs).flags.get('active'), [true]);
-    assert.deepEqual(parseArgs(['--active=false'], specs).flags.get('active'), [false]);
-    assert.deepEqual(parseArgs(['--active=1'], specs).flags.get('active'), [true]);
-    assert.deepEqual(parseArgs(['--active=0'], specs).flags.get('active'), [false]);
-    assert.throws(() => parseArgs(['--active=yes'], specs), /--active には true または false を指定してください/);
+    // Default mode preserves existing flag parsing behavior.
+    assert.equal(flagOn(parseArgs(['--active=yes'], specs), 'active'), false);
+    assert.equal(flagOn(parseArgs(['--active=false'], specs), 'active'), false);
+    assert.equal(flagOn(parseArgs(['--active=true'], specs), 'active'), true);
+    // Strict mode used by subcommands such as `import backlog`.
+    assert.deepEqual(parseArgs(['--active=true'], specs, { strict: true }).flags.get('active'), [true]);
+    assert.deepEqual(parseArgs(['--active=false'], specs, { strict: true }).flags.get('active'), [false]);
+    assert.deepEqual(parseArgs(['--active=1'], specs, { strict: true }).flags.get('active'), [true]);
+    assert.deepEqual(parseArgs(['--active=0'], specs, { strict: true }).flags.get('active'), [false]);
+    assert.throws(() => parseArgs(['--active=yes'], specs, { strict: true }), /--active には true または false を指定してください/);
+    assert.throws(() => parseArgs(['--tags', '--active'], specs, { strict: true }), /--tags には値が必要です/);
+    assert.deepEqual(parseArgs(['--tags', '-1'], specs, { strict: true }).flags.get('tags'), ['-1']);
     assert.throws(() => parseArgs(['--nope'], specs), /不明なオプションです: --nope/);
     assert.throws(() => parseArgs(['--no-tags'], specs), /不明なオプションです: --no-tags/);
     assert.throws(() => parseArgs(['--tags'], specs), /--tags には値が必要です/);
