@@ -31,7 +31,7 @@ function askHidden(question: string): Promise<string> {
 }
 
 async function ask(text: string, hidden = false): Promise<string> {
-  const question = printable(text, true);
+  const question = printable(text);
   if (hidden) return askHidden(question);
   const prompt = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -42,12 +42,12 @@ async function ask(text: string, hidden = false): Promise<string> {
 }
 
 /**
- * Text from the server as the terminal should show it: control characters (escape sequences, carriage returns)
- * become U+FFFD, so a title or a file name cannot move the cursor, clear lines or write the clipboard. Tabs and
- * line breaks stay. JSON output has no raw C0 characters to replace; C1 characters are replaced only on a terminal.
+ * Text from the server as a terminal should show it: control characters other than tabs and line breaks become
+ * U+FFFD, so a title or a file name cannot move the cursor, clear lines or write the clipboard. Output to a file or
+ * a pipe is data and is written as sent.
  */
-export function printable(text: string, terminal: boolean): string {
-  return text.replace(/[^\P{Cc}\t\n]/gu, (char) => (terminal || char.charCodeAt(0) < 0x80 ? '\ufffd' : char));
+export function printable(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/[^\P{Cc}\t\n]/gu, '\ufffd');
 }
 
 /** The real terminal, file system and network. */
@@ -59,8 +59,8 @@ export function terminalIo(): Io {
   });
   return {
     env: process.env,
-    out: (text) => void process.stdout.write(`${printable(text, Boolean(process.stdout.isTTY))}\n`),
-    err: (text) => void process.stderr.write(`${printable(text, Boolean(process.stderr.isTTY))}\n`),
+    out: (text) => void process.stdout.write(`${process.stdout.isTTY ? printable(text) : text}\n`),
+    err: (text) => void process.stderr.write(`${process.stderr.isTTY ? printable(text) : text}\n`),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     async readInput() {
       let text = '';

@@ -44,7 +44,7 @@ export const POST = defineHandler(async (c) => {
     issueId = fd.get('issue_id') ? Number(fd.get('issue_id')) : null;
     wikiId = fd.get('wiki_id') ? Number(fd.get('wiki_id')) : null;
     inline = fd.get('inline') === '1';
-    internal = fd.get('internal') === '1';
+    internal = parseBoolFlag(fd.get('internal'));
   } else {
     const body = await parseBody(request);
     if (!body.filename || !body.content_base64) return error('filename と content_base64 が必要です', 400);

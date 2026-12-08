@@ -47,32 +47,9 @@ export async function isRateLimited(db: D1Database, key: string, limit: number, 
   return { allowed: true, count: row.count, remaining: Math.max(0, limit - row.count), retryAfterSec: 0 };
 }
 
-/**
- * Atomically increments a fixed-window bucket in D1 (1 query) and reports whether the request is within limit.
- */
-export async function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowMs = Date.now()): Promise<RateLimitVerdict> {
-  const nowStr = sqlTime(nowMs);
-  const nextReset = sqlTime(nowMs + rule.windowSec * 1000);
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limits (bucket_key, count, reset_at)
-       VALUES (?, 1, ?)
-       ON CONFLICT(bucket_key) DO UPDATE SET
-         count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
-         reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
-       RETURNING count, reset_at`
-    )
-    .bind(rule.key, nextReset, nowStr, nowStr, nextReset)
-    .first<RateLimitRow>();
-  const count = row?.count ?? 1;
-  const resetAt = row?.reset_at ?? nextReset;
-  const allowed = count <= rule.limit;
-  return {
-    allowed,
-    count,
-    remaining: Math.max(0, rule.limit - count),
-    retryAfterSec: allowed ? 0 : secondsUntil(resetAt, nowMs),
-  };
+/** Counts one request in a fixed-window bucket and reports whether it is within the limit. */
+export function consumeRateLimit(db: D1Database, rule: RateLimitRule, nowMs = Date.now()): Promise<RateLimitVerdict> {
+  return reserveRateLimits(db, [rule], nowMs);
 }
 
 /**

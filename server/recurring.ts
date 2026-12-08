@@ -21,7 +21,7 @@ export const RECURRING_FREQUENCIES: readonly RecurringFrequency[] = ['daily', 'w
 export const DEFAULT_RECURRING_TIMEZONE = 'Asia/Tokyo';
 export const MAX_RECURRING_PER_TICK = 50;
 /** Rules of one project a tick runs at most. */
-export const MAX_RECURRING_PER_PROJECT_TICK = 10;
+const MAX_RECURRING_PER_PROJECT_TICK = 10;
 /** Rules one project can have. */
 export const MAX_RECURRING_RULES_PER_PROJECT = 100;
 

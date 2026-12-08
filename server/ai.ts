@@ -3,7 +3,7 @@ import { consumeRateLimit, rateLimitError } from './rate-limit.ts';
 import type { Env, OrgSettingsRow } from './types.ts';
 
 /** Questions one user may put to the AI in an hour, across chat, review and issue summaries. */
-export const AI_HOURLY_LIMIT = 60;
+const AI_HOURLY_LIMIT = 60;
 /** The longest text the AI review takes, and the longest chat question. */
 export const AI_REVIEW_MAX_LENGTH = 50_000;
 export const AI_MESSAGE_MAX_LENGTH = 4_000;

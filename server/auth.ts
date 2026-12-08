@@ -68,18 +68,15 @@ export async function claimUnverifiedAccount(db: D1Database, userId: number): Pr
 let dummyHash: Promise<string> | undefined;
 
 /**
- * `verifyPassword`, but an account with no usable hash (unknown, invited, SSO-only) is checked against a
- * throwaway hash, so it takes as long as a real check and always fails.
+ * An account with no usable hash (unknown, invited, SSO-only) is checked against a throwaway hash, so it takes
+ * as long as a real check and always fails.
  */
-export async function verifyPasswordOrDummy(password: string, storedHash: string | null | undefined): Promise<boolean> {
-  if (storedHash && storedHash.startsWith('pbkdf2_sha256$')) return verifyPassword(password, storedHash);
-  dummyHash ??= hashPassword(randomHex(16));
-  await verifyPassword(password, await dummyHash);
-  return false;
-}
-
 export async function verifyPassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
-  if (!storedHash || !storedHash.startsWith('pbkdf2_sha256$')) return false;
+  if (!storedHash?.startsWith('pbkdf2_sha256$')) {
+    dummyHash ??= hashPassword(randomHex(16));
+    await verifyPassword(password, await dummyHash);
+    return false;
+  }
   const parts = storedHash.split('$');
   if (parts.length !== 3) return false;
   const [, salt, expectedHex] = parts;
@@ -234,9 +231,12 @@ function sessionTokenFrom(request: Request): string {
  * A 403 when the request presents a personal API key, else null. API keys are managed only from a signed-in
  * session, so a key that leaks cannot read the user's other keys or issue itself a replacement that never expires.
  */
-export function refuseApiKey(request: Request): Response | null {
+export function refuseApiKey(
+  request: Request,
+  message = 'APIキーの確認・発行・削除は、ログインした画面の「個人設定 > APIの設定」から行ってください。'
+): Response | null {
   if (!presentedToken(request).startsWith('pk_')) return null;
-  return error('APIキーの確認・発行・削除は、ログインした画面の「個人設定 > APIの設定」から行ってください。', 403, 'SESSION_REQUIRED');
+  return error(message, 403, 'SESSION_REQUIRED');
 }
 
 /** The live session of `userId` the request presents, or null when it signed in with an API key instead. */

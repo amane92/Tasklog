@@ -23,12 +23,15 @@ export const POST = defineHandler(async (c) => {
     return error('2段階認証の設定を最初からやり直してください。', 409, 'MFA_NOT_PENDING');
   }
   // Turning the second factor on ends the owner's other sessions and binds sign-in to this authenticator, so whoever
-  // holds only a session must not be able to do it: the password is asked for, as for turning it off.
-  const wrong = await recheckPassword(env.DB, request, user, String(body.password ?? ''), account.password_hash, {
-    message: 'パスワードが正しくありません',
-    purpose: '2段階認証の有効化',
-  });
-  if (wrong) return wrong;
+  // holds only a session must not be able to do it: the password is asked for, as for turning it off. An account
+  // with no password signs in only through the identity provider, which never asks for the code.
+  if (account.password_hash) {
+    const wrong = await recheckPassword(env.DB, request, user, String(body.password ?? ''), account.password_hash, {
+      message: 'パスワードが正しくありません',
+      purpose: '2段階認証の有効化',
+    });
+    if (wrong) return wrong;
+  }
   const counter = await matchTotp(account.mfa_secret, String(body.code ?? ''), Date.now());
   if (counter === null) return error('確認コードが正しくありません', 400, 'MFA_CODE_INVALID');
 

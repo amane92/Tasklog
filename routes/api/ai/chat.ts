@@ -104,16 +104,14 @@ export const POST = defineHandler(async (c) => {
   // AI Search indexes the stored files. A guest must not get the text of a file they could not download.
   let hiddenStorageKeys: string[] = [];
   if (env.AI_SEARCH && user.role !== 'admin') {
-    const projectIds = project ? [project.id] : null;
+    const scope = project ? { sql: 'a.project_id = ?', params: [project.id] } : visibleProjects(user, 'a.project_id');
     const attInternal = visibleInternalSql(user, 'a.project_id', 'a.is_internal');
     const wikiInternal = visibleInternalSql(user, 'a.project_id', 'COALESCE(w.is_internal, 0)');
-    const scope = projectIds ? 'a.project_id = ?' : visibleProjects(user, 'a.project_id').sql;
-    const scopeParams = projectIds ?? visibleProjects(user, 'a.project_id').params;
     const { results } = await env.DB.prepare(
       `SELECT a.r2_key FROM attachments a LEFT JOIN wikis w ON w.id = a.wiki_id
-         WHERE ${scope} AND a.r2_key != '' AND NOT (${attInternal.sql} AND ${wikiInternal.sql})`
+         WHERE ${scope.sql} AND a.r2_key != '' AND NOT (${attInternal.sql} AND ${wikiInternal.sql})`
     )
-      .bind(...scopeParams, ...attInternal.params, ...wikiInternal.params)
+      .bind(...scope.params, ...attInternal.params, ...wikiInternal.params)
       .all<{ r2_key: string }>();
     hiddenStorageKeys = results.map((r) => r.r2_key);
   }

@@ -9,6 +9,9 @@ import { ssoReady } from './sso.ts';
 import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
 
+/** The longest an email address can be (RFC 5321). */
+export const MAX_EMAIL_LENGTH = 254;
+
 // Characters that let an address read as a URL or markup in a mail client (`a@evil.example/login`) are refused.
 const EMAIL = /^[^\s@/\\:?#<>"]+@[^\s@/\\:?#<>"]+$/;
 

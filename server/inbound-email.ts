@@ -12,44 +12,23 @@ export interface InboundEmail {
   /** Envelope sender and recipient, as Cloudflare received them. */
   from: string;
   to: string;
-  /**
-   * The address of the From header, which DMARC protects, or null when the mail has none. A parsed mail
-   * always sets it; a caller that leaves it out (a test) skips the check.
-   */
-  headerFrom?: string | null;
+  /** The address of the From header, which DMARC protects, or null when the mail has none. */
+  headerFrom: string | null;
   /** The Authentication-Results and ARC-Authentication-Results values in the mail. */
-  authResults?: string[];
+  authResults: string[];
   subject: string;
   text: string;
 }
 
 /** HTML past this length is not read: the body keeps 10,000 characters, and markup takes far more room than text. */
 const MAX_HTML_LENGTH = 200_000;
-const LINE_BREAK_TAG = /^(br|\/p|\/div|\/li)\b/i;
 
-/** The text of an HTML part: one pass over the markup, a line break for each block end, no tags. */
+/** The text of an HTML part: a line break for each block end, no tags. `[^<>]` keeps each match from rescanning. */
 function htmlToText(html: string): string {
-  const src = html.slice(0, MAX_HTML_LENGTH);
-  let out = '';
-  let at = 0;
-  while (at < src.length) {
-    const open = src.indexOf('<', at);
-    const close = open === -1 ? -1 : src.indexOf('>', open + 1);
-    if (close === -1) {
-      out += src.slice(at);
-      break;
-    }
-    if (close === open + 1) {
-      // `<>` is text, not a tag.
-      out += src.slice(at, close + 1);
-      at = close + 1;
-      continue;
-    }
-    out += src.slice(at, open);
-    if (LINE_BREAK_TAG.test(src.slice(open + 1, Math.min(close, open + 6)))) out += '\n';
-    at = close + 1;
-  }
-  return out
+  return html
+    .slice(0, MAX_HTML_LENGTH)
+    .replace(/<(br|\/p|\/div|\/li)\b[^<>]*>/gi, '\n')
+    .replace(/<[^<>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -131,14 +110,11 @@ export async function handleInboundEmail(
   const bodyText = message.text.trim().slice(0, 10000);
 
   if (
-    message.headerFrom !== undefined &&
-    String(message.headerFrom ?? '')
-      .trim()
-      .toLowerCase() !== fromEmail
+    (message.headerFrom ?? '').trim().toLowerCase() !== fromEmail ||
+    failedAuthentication(message.authResults, fromEmail.split('@').pop() ?? '')
   ) {
     return { refused: 'unauthenticated' };
   }
-  if (failedAuthentication(message.authResults ?? [], fromEmail.split('@').pop() ?? '')) return { refused: 'unauthenticated' };
 
   const localPart = toEmail.split('@')[0] || '';
   const candidateKey = (localPart.includes('+') ? localPart.split('+').pop()! : localPart).toUpperCase();

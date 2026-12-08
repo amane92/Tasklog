@@ -11,7 +11,7 @@ import type { IssueCommentRow } from '#server/types.ts';
 /** The comment named by `:id` on the issue, when the signed-in user wrote it or administers its project. */
 async function requireOwnComment(
   c: CloudContext
-): Promise<{ denied: Response; comment: null } | { denied: null; comment: IssueCommentRow }> {
+): Promise<{ denied: Response; comment: null; projectId?: never } | { denied: null; comment: IssueCommentRow; projectId: number }> {
   const id = digitsParam(c, 'id');
   // Id 0 is not an id, and this path needs one.
   if (id === null || !Number(id)) return { denied: apiNotFound(c), comment: null };
@@ -27,21 +27,18 @@ async function requireOwnComment(
   if (comment.created_by !== user.id && role !== 'admin') {
     return { denied: error('コメントを変更できるのは投稿者とプロジェクト管理者だけです', 403, 'FORBIDDEN'), comment: null };
   }
-  return { denied: null, comment };
+  return { denied: null, comment, projectId: issue.project_id };
 }
 
 // Comment edit
 export const PATCH = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied, comment } = await requireOwnComment(c);
+  const { denied, comment, projectId } = await requireOwnComment(c);
   if (denied) return denied;
   const body = await parseBody(request);
   const content = String(body.content || '');
   await env.DB.prepare('UPDATE issue_comments SET content = ?, updated_at = ? WHERE id = ?').bind(content, nowSql(), comment.id).run();
-  if (comment.is_internal === 1) {
-    const issue = await env.DB.prepare('SELECT project_id FROM issues WHERE id = ?').bind(comment.issue_id).first<{ project_id: number }>();
-    if (issue) await markNoteAttachmentsInternal(env.DB, issue.project_id, comment.issue_id, content);
-  }
+  if (comment.is_internal === 1) await markNoteAttachmentsInternal(env.DB, projectId, comment.issue_id, content);
   await reindexIssue(env.DB, comment.issue_id);
   return json({ ok: true });
 });

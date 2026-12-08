@@ -172,9 +172,9 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
 }
 
 /** A list argument longer than this is refused before any of its names is looked up. */
-export const MAX_LIST_ITEMS = 100;
+const MAX_LIST_ITEMS = 100;
 
-function splitList(value: unknown, name = '引数'): unknown[] {
+function splitList(value: unknown, name: string): unknown[] {
   const items = Array.isArray(value)
     ? value
     : String(value)
@@ -233,7 +233,7 @@ function coerce(value: unknown, field: Field, name: string): unknown {
 }
 
 /** Resolves names to ids. The result keeps the shape of the field: a list, comma-separated text, or one id. */
-async function lookUp(value: unknown, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
+async function lookUp(value: unknown, name: string, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
   const one = async (item: unknown): Promise<string | number> =>
     field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver(lookup, item);
   // One name at a time: a name that needs a request of its own sends it only after the one before has answered.
@@ -242,8 +242,8 @@ async function lookUp(value: unknown, field: Field, lookup: Lookup, resolver: Re
     for (const item of items) ids.push(await one(item));
     return ids;
   };
-  if (field.type === 'integer[]') return each(splitList(value));
-  if (field.type === 'string') return (await each(splitList(value))).join(',');
+  if (field.type === 'integer[]') return each(splitList(value, name));
+  if (field.type === 'string') return (await each(splitList(value, name))).join(',');
   return one(value);
 }
 
@@ -269,7 +269,7 @@ export async function buildRequest(op: Operation, args: Readonly<Record<string, 
   for (const { name, key, field, in: where } of accepted) {
     const given = values.get(name);
     if (given === undefined) continue;
-    const value = field.lookup ? await lookUp(given, field, field.lookup, resolver) : coerce(given, field, name);
+    const value = field.lookup ? await lookUp(given, name, field, field.lookup, resolver) : coerce(given, field, name);
     if (where === 'path') {
       // A URL reads `.` and `..` (also written `%2E`) as steps up the path, so `wikis/..` would reach the project itself.
       if (/^(\.|%2e){1,2}$/i.test(String(value).trim())) throw new UsageError(`${name} に「.」「..」は指定できません`);

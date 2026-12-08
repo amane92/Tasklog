@@ -12,7 +12,7 @@ import * as mfaEnableRoute from '../../routes/api/users/me/mfa/enable.ts';
 import * as mfaRecoveryRoute from '../../routes/api/users/me/mfa/recovery-codes.ts';
 import * as mfaSetupRoute from '../../routes/api/users/me/mfa/setup.ts';
 import { recordAuditLog } from '../../server/audit.ts';
-import { claimUnverifiedAccount, createSession, hashPassword, verifyPasswordOrDummy } from '../../server/auth.ts';
+import { claimUnverifiedAccount, createSession, hashPassword, verifyPassword } from '../../server/auth.ts';
 import { rateLimitSubject } from '../../server/ip-guard.ts';
 import type { Env } from '../../server/types.ts';
 import { validEmail } from '../../server/users.ts';
@@ -28,6 +28,7 @@ async function harness() {
   const app = createRouteApp({ DB } as unknown as Env, {
     '/api/auth/login': loginRoute,
     '/api/auth/password-reset/confirm': resetConfirmRoute,
+    '/api/bootstrap': bootstrapRoute,
     '/api/users/me': meRoute,
     '/api/users/me/mfa/setup': mfaSetupRoute,
     '/api/users/me/mfa/enable': mfaEnableRoute,
@@ -93,9 +94,9 @@ describe('password sign-in limits', () => {
   });
 
   it('checks an unknown or password-less account against a throwaway hash and fails it', async () => {
-    assert.equal(await verifyPasswordOrDummy('anything', null), false);
-    assert.equal(await verifyPasswordOrDummy('anything', ''), false);
-    assert.equal(await verifyPasswordOrDummy('secret-pass', await hashPassword('secret-pass')), true);
+    assert.equal(await verifyPassword('anything', null), false);
+    assert.equal(await verifyPassword('anything', ''), false);
+    assert.equal(await verifyPassword('secret-pass', await hashPassword('secret-pass')), true);
   });
 });
 
@@ -121,6 +122,7 @@ describe('re-checking the password', () => {
     });
     assert.equal(res.status, 403);
     assert.equal(res.data.error.code, 'SESSION_REQUIRED');
+    assert.equal(res.data.error.message, 'パスワードの変更は、ブラウザーでログインして行ってください。');
   });
 
   it('checks the new password’s policy first, so the answer says nothing about the current password', async () => {
@@ -140,9 +142,13 @@ describe('re-checking the password', () => {
     for (const [path, body] of [
       ['/api/users/me', (guess: string) => ({ current_password: guess, password: 'brand-new-password' })],
       ['/api/users/me/mfa/disable', (guess: string) => ({ password: guess })],
+      ['/api/users/me/mfa/recovery-codes', (guess: string) => ({ password: guess })],
     ] as const) {
       const h = await harness();
       const cookie = h.cookieOf(await h.login(SATO, PASSWORD));
+      h.sqlite
+        .prepare("UPDATE users SET mfa_secret = 'JBSWY3DPEHPK3PXP', mfa_enabled_at = datetime('now') WHERE id = ?")
+        .run(h.idOf('sato'));
       const method = path === '/api/users/me' ? 'PATCH' : 'POST';
       for (let i = 0; i < 10; i++) {
         const res = await h.app.request(path, { method, headers: { Cookie: cookie }, body: body(`wrong-${i}`) });
@@ -155,11 +161,10 @@ describe('re-checking the password', () => {
   });
 });
 
-describe('taking an account back', () => {
-  it('ends the personal API keys when the password is changed', async () => {
+describe('changing or resetting the password', () => {
+  it('keeps the personal API keys, so the CLI and other integrations keep working', async () => {
     const h = await harness();
-    issueApiKey(h.sqlite, h.idOf('sato'));
-    assert.ok(h.keyCount('sato') > 0);
+    const key = issueApiKey(h.sqlite, h.idOf('sato'));
     const cookie = h.cookieOf(await h.login(SATO, PASSWORD));
     const res = await h.app.request('/api/users/me', {
       method: 'PATCH',
@@ -167,12 +172,12 @@ describe('taking an account back', () => {
       body: { current_password: PASSWORD, password: 'brand-new-password' },
     });
     assert.equal(res.status, 200);
-    assert.equal(h.keyCount('sato'), 0);
+    assert.equal((await h.app.request('/api/bootstrap', { headers: { 'X-API-Key': key } })).data.user?.id, h.idOf('sato'));
   });
 
-  it('ends the personal API keys when the password is reset', async () => {
+  it('keeps the personal API keys after a reset as well', async () => {
     const h = await harness();
-    issueApiKey(h.sqlite, h.idOf('sato'));
+    const key = issueApiKey(h.sqlite, h.idOf('sato'));
     const token = 'reset-token-for-test';
     h.sqlite
       .prepare(
@@ -184,7 +189,7 @@ describe('taking an account back', () => {
       body: { token, password: 'brand-new-password' },
     });
     assert.equal(res.status, 200);
-    assert.equal(h.keyCount('sato'), 0);
+    assert.equal((await h.app.request('/api/bootstrap', { headers: { 'X-API-Key': key } })).data.user?.id, h.idOf('sato'));
   });
 });
 
@@ -201,6 +206,17 @@ describe('turning two-step verification on', () => {
       mfa_enabled_at: string | null;
     };
     assert.equal(state.mfa_enabled_at, null);
+  });
+
+  it('does not ask for a password an SSO-only account does not have', async () => {
+    const h = await harness();
+    h.sqlite.prepare("UPDATE users SET password_hash = '' WHERE id = ?").run(h.idOf('sato'));
+    const { token } = await createSession(h.DB, h.idOf('sato'), 'sso');
+    const cookie = `tasklog_session=${token}`;
+    const setup = await h.app.request('/api/users/me/mfa/setup', { method: 'POST', headers: { Cookie: cookie } });
+    assert.equal(setup.status, 200);
+    const res = await h.app.request('/api/users/me/mfa/enable', { method: 'POST', headers: { Cookie: cookie }, body: { code: '000000' } });
+    assert.equal(res.data.error.code, 'MFA_CODE_INVALID');
   });
 
   it('pauses sign-in for a day once a user has entered 30 wrong codes, whatever happened to the challenges', async () => {

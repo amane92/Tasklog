@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { csrf } from 'hono/csrf';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
-import { error } from './http.ts';
+import { error, parseCookies } from './http.ts';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const LARGE_BODY_PATH_RE = /^\/api\/(migration\/json\/import|projects\/[^/]+\/(files\/upload|import\/csv))$/;
@@ -80,7 +80,7 @@ function isCsrfExemptPath(pathname: string): boolean {
  * carries the session cookie is signed in by it whatever else it presents, so it always gets the CSRF checks.
  */
 function hasNonCookieAuth(request: Request): boolean {
-  if (/(?:^|;)\s*tasklog_session=/.test(request.headers.get('Cookie') ?? '')) return false;
+  if (parseCookies(request).tasklog_session) return false;
   const url = new URL(request.url);
   return Boolean(request.headers.get('X-API-Key') || request.headers.get('Authorization') || url.searchParams.get('apiKey'));
 }

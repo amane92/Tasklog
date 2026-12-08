@@ -164,10 +164,22 @@ export const cases: Record<keyof typeof plugin.rules, Cases> = {
       },
       { name: 'a choice between literals', code: "db.prepare(`SELECT * FROM issues ${guest ? 'WHERE is_internal = 0' : ''}`);" },
       { name: 'placeholders mapped from columns', code: "db.prepare(`UPDATE t SET ${columns.map((col) => `${col} = ?`).join(', ')}`);" },
+      { name: 'a list of placeholders', code: "db.prepare(`SELECT * FROM t WHERE ${['a = ?', 'b = ?'].join(' AND ')}`);" },
+      { name: 'a fragment added with +', code: "db.prepare('SELECT * FROM t WHERE ' + where);" },
       { name: 'not SQL', code: 'compiler.prepare(`${body.name}`.trim());' },
     ],
     invalid: [
       { name: 'a body field', code: 'db.prepare(`SELECT * FROM users WHERE name = ${body.name}`);', errors: [{ messageId: 'input' }] },
+      {
+        name: 'a body field added with +',
+        code: "db.prepare('SELECT * FROM users WHERE name = ' + body.name);",
+        errors: [{ messageId: 'input' }],
+      },
+      {
+        name: 'a callback with a block body',
+        code: "db.prepare(`SELECT ${cols.map((col) => { return col; }).join(', ')} FROM t`);",
+        errors: [{ messageId: 'input' }],
+      },
       {
         name: 'a query parameter',
         code: "db.prepare(`SELECT * FROM issues ORDER BY ${sp.get('sort')}`);",

@@ -1,11 +1,12 @@
 import { defineHandler } from 'void';
 import { recordAuditLog } from '#server/audit.ts';
-import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, verifyPasswordOrDummy } from '#server/auth.ts';
+import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, verifyPassword } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { issueMfaChallenge, MFA_PAUSED_MESSAGE, mfaState } from '#server/mfa.ts';
 import { clearRateLimits, clientRateKey, rateLimitError, refundRateLimits, reserveRateLimits } from '#server/rate-limit.ts';
 import type { UserRow } from '#server/types.ts';
+import { MAX_EMAIL_LENGTH } from '#server/users.ts';
 
 const LOGIN_WINDOW_SEC = 900;
 const LOGIN_IP_LIMIT = 30;
@@ -17,8 +18,6 @@ const LOGIN_ACCOUNT_LIMIT = 10;
  */
 const LOGIN_ACCOUNT_GLOBAL_LIMIT = 100;
 const LOGIN_ACCOUNT_GLOBAL_WINDOW_SEC = 3600;
-/** The longest email address is 254 characters; anything longer is refused before it is stored or counted. */
-const MAX_LOGIN_LENGTH = 254;
 const LOGIN_RATE_LIMITED_MSG = 'ログイン試行が多すぎます。しばらく待ってから再試行してください。';
 
 /**
@@ -35,7 +34,7 @@ export const POST = defineHandler(async (c) => {
     .toLowerCase();
   const password = String(body.password || '');
   if (!login || !password) return error('メールアドレスとパスワードを入力してください', 400);
-  if (login.length > MAX_LOGIN_LENGTH) return error('メールアドレスまたはパスワードが正しくありません', 401);
+  if (login.length > MAX_EMAIL_LENGTH) return error('メールアドレスまたはパスワードが正しくありません', 401);
 
   const ip = clientRateKey(request);
   const ipKey = `login:ip:${ip}`;
@@ -51,7 +50,7 @@ export const POST = defineHandler(async (c) => {
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(user_id) = ?').bind(login, login).first<UserRow>();
   // An unknown account costs the same hashing as a known one, so the response time does not tell them apart.
-  const passwordOk = await verifyPasswordOrDummy(password, row?.password_hash);
+  const passwordOk = await verifyPassword(password, row?.password_hash);
   if (!row || !passwordOk) {
     await recordAuditLog(env.DB, { user: row, action: 'ログイン失敗', category: 'auth', target: login, request });
     return error('メールアドレスまたはパスワードが正しくありません', 401);

@@ -67,9 +67,9 @@ describe('CLI and MCP requests', () => {
   });
 
   it('show server text without terminal control sequences', () => {
-    assert.equal(printable('件名\x1b]52;c;ZXZpbA==\x07\x1b[2K\r終わり\tタブ', true), '件名�]52;c;ZXZpbA==��[2K�終わり\tタブ');
-    assert.equal(printable('csi \x9b2J', true), 'csi �2J');
-    assert.equal(printable('csi \x9b2J', false), 'csi \x9b2J');
+    assert.equal(printable('件名\x1b]52;c;ZXZpbA==\x07\x1b[2K\r終わり\tタブ'), '件名�]52;c;ZXZpbA==��[2K�終わり\tタブ');
+    assert.equal(printable('csi \x9b2J'), 'csi �2J');
+    assert.equal(printable('a,b\r\nc,d\r\n'), 'a,b\nc,d\n');
   });
 
   it('download never replaces an existing file or writes a hidden one', async () => {

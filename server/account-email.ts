@@ -2,6 +2,7 @@ import { sqlTime } from './auth.ts';
 import { sanitizeDisplayName, sendMail } from './email.ts';
 import type { EmailSendResult } from './email.ts';
 import type { Env, SpaceSettingsRow, UserRow } from './types.ts';
+import { MAX_EMAIL_LENGTH } from './users.ts';
 
 type MailEnv = Parameters<typeof sendMail>[0] & Pick<Env, 'DB'>;
 type Person = Pick<UserRow, 'name' | 'email'>;
@@ -92,7 +93,7 @@ export async function notifyAdminsOfPendingSignup(
         toEmail: admin.email,
         subject: `[Tasklog] ${singleLine(space)} への登録承認待ちがあります`,
         text: [
-          `${safeName} さん (@${user.user_id}, ${singleLine(user.email).slice(0, 254)}) が Tasklog「${space}」に新規登録しました。`,
+          `${safeName} さん (@${user.user_id}, ${singleLine(user.email).slice(0, MAX_EMAIL_LENGTH)}) が Tasklog「${space}」に新規登録しました。`,
           '承認するまで、このユーザーはログインできません。',
           `承認または拒否: ${origin}/org?section=users`,
         ].join('\n\n'),

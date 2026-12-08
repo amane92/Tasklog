@@ -111,8 +111,8 @@ export interface MfaChallenge {
 }
 
 /**
- * The user has entered too many wrong codes across all their challenges in the last 15 minutes, so
- * sign-in pauses: opening many challenges first does not buy more guesses.
+ * The user has entered too many wrong codes, across all their challenges in the last 15 minutes or in the
+ * last day, so sign-in pauses: opening many challenges first does not buy more guesses.
  */
 async function mfaPaused(db: D1Database, userId: number): Promise<boolean> {
   if (!(await isRateLimited(db, dailyFailureKey(userId), USER_DAILY_FAILURE_LIMIT)).allowed) return true;

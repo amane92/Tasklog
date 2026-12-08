@@ -28,13 +28,18 @@ export async function requireAttachment(c: CloudContext): Promise<{ denied: Resp
   return { denied: null, att };
 }
 
+/** The ids of the attachments `text` links to (`/api/attachments/<id>/download`), each once. */
+function linkedAttachmentIds(text: string): number[] {
+  return [...new Set([...text.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1])))];
+}
+
 /**
  * Marks the files an internal note links to (`/api/attachments/<id>/download`) as internal, so guests can no
  * longer list or download them. Only files of that issue, or files not yet attached to anything, are touched:
  * a shared file a note links to stays shared.
  */
 export async function markNoteAttachmentsInternal(db: D1Database, projectId: number, issueId: number, content: string): Promise<void> {
-  const ids = [...content.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1]));
+  const ids = linkedAttachmentIds(content);
   if (ids.length === 0) return;
   await db
     .prepare(
@@ -72,7 +77,7 @@ export async function claimInlineAttachments(
     wikiId = null,
   }: { projectId: number; userId: number; text: string; issueId?: number | null; wikiId?: number | null }
 ): Promise<void> {
-  const ids = [...new Set([...text.matchAll(/\/api\/attachments\/(\d+)\/download/g)].map((m) => Number(m[1])))];
+  const ids = linkedAttachmentIds(text);
   if (ids.length === 0) return;
   await db
     .prepare(

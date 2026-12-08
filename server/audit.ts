@@ -31,11 +31,9 @@ export interface AuditLogInput {
   request?: Request | null;
 }
 
-// A User-Agent header has no length limit of its own; this keeps one row from carrying an arbitrary blob.
-const USER_AGENT_MAX_LENGTH = 512;
 // Rows are kept for good and anyone can cause one (a failed sign-in records the login typed), so every
-// free-text field is bounded too.
-const TEXT_MAX_LENGTH = 512;
+// free-text field, the User-Agent header included, is bounded.
+export const AUDIT_TEXT_MAX_LENGTH = 512;
 
 /** "City, CC" from the edge data Cloudflare attaches to a request, or '' when the request carries none. */
 function requestLocation(request: Request | null): string {
@@ -50,7 +48,7 @@ export async function recordAuditLog(
 ): Promise<void> {
   try {
     const ip = request?.headers.get('CF-Connecting-IP') || request?.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || '127.0.0.1';
-    const userAgent = (request?.headers.get('User-Agent') ?? '').slice(0, USER_AGENT_MAX_LENGTH);
+    const userAgent = (request?.headers.get('User-Agent') ?? '').slice(0, AUDIT_TEXT_MAX_LENGTH);
     await db
       .prepare(
         `INSERT INTO audit_logs (actor_id, actor_name, actor_email, action, category, target, details_json, ip_address, user_agent, location, created_at)
@@ -58,11 +56,11 @@ export async function recordAuditLog(
       )
       .bind(
         user?.id || null,
-        (user?.name || 'System').slice(0, TEXT_MAX_LENGTH),
-        (user?.email || '').slice(0, TEXT_MAX_LENGTH),
-        action.slice(0, TEXT_MAX_LENGTH),
-        category.slice(0, TEXT_MAX_LENGTH),
-        String(target).slice(0, TEXT_MAX_LENGTH),
+        (user?.name || 'System').slice(0, AUDIT_TEXT_MAX_LENGTH),
+        (user?.email || '').slice(0, AUDIT_TEXT_MAX_LENGTH),
+        action.slice(0, AUDIT_TEXT_MAX_LENGTH),
+        category.slice(0, AUDIT_TEXT_MAX_LENGTH),
+        String(target).slice(0, AUDIT_TEXT_MAX_LENGTH),
         JSON.stringify(details),
         ip,
         userAgent,

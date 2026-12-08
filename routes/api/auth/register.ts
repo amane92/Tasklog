@@ -75,16 +75,17 @@ export const POST = defineHandler(async (c) => {
   // The first account sets the space up as its admin. Everyone after it waits for an admin's approval.
   const role = isFirst ? 'admin' : 'member';
   const status = isFirst ? 'active' : 'pending';
+  // A self-registered address is unproven until a reset link or the identity provider proves it.
+  const emailVerified = isFirst ? 1 : 0;
 
   // For the first account the insert itself checks that the space is still empty, so two people registering at
-  // the same moment cannot both become admin. A self-registered address is unproven until a reset link or the
-  // identity provider proves it.
+  // the same moment cannot both become admin.
   const created = await env.DB.prepare(
     `INSERT INTO users (user_id, email, name, password_hash, role, status, avatar_color, email_verified)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ?8 = 0 OR NOT EXISTS (SELECT 1 FROM users)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ?9 = 0 OR NOT EXISTS (SELECT 1 FROM users)
      RETURNING id, user_id, email, name, role, avatar_color, avatar_url, created_at`
   )
-    .bind(userId, email, name, pwHash, role, status, avatarColor, isFirst ? 1 : 0)
+    .bind(userId, email, name, pwHash, role, status, avatarColor, emailVerified, isFirst ? 1 : 0)
     .first<AuthUser>();
   if (!created) return error('初期管理者は既に作成されています。ログインしてください。', 409, 'ALREADY_SET_UP');
 

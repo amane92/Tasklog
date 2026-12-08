@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { AUDIT_CATEGORIES } from '#server/audit.ts';
+import { AUDIT_CATEGORIES, AUDIT_TEXT_MAX_LENGTH } from '#server/audit.ts';
 import { requireAdmin } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, csvEscape } from '#server/http.ts';
@@ -9,11 +9,9 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 /** The most rows one CSV export holds. The whole file is built in the Worker's memory. */
 const MAX_CSV_ROWS = 50_000;
-/**
- * The columns read back, with each free-text field cut to the length `recordAuditLog` now stores, so rows
- * written before that bound cannot make a page or an export too large to build.
- */
-const TEXT_CAP = 512;
+// Each free-text field is cut to the length `recordAuditLog` now stores, so rows written before that bound
+// cannot make a page or an export too large to build.
+const TEXT_CAP = AUDIT_TEXT_MAX_LENGTH;
 const AUDIT_COLUMNS = `id, actor_id, substr(actor_name, 1, ${TEXT_CAP}) AS actor_name, substr(actor_email, 1, ${TEXT_CAP}) AS actor_email,
   substr(action, 1, ${TEXT_CAP}) AS action, category, substr(target, 1, ${TEXT_CAP}) AS target, details_json, ip_address,
   substr(user_agent, 1, ${TEXT_CAP}) AS user_agent, location, created_at`;

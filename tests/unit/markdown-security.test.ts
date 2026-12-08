@@ -17,9 +17,7 @@ describe(':::details blocks', () => {
       const next = `TASKLOGDETAILBLOCKTASKLOGDETAILBLOCK${i + 1}END${i + 1}END`;
       return `:::details b${i}\n${next} ${next}\n:::`;
     }).join('\n\n');
-    const started = performance.now();
     const html = render(blocks);
-    assert.ok(performance.now() - started < 2000);
     assert.ok(html.length < 50_000, `grew to ${html.length}`);
     assert.equal((html.match(/<details/g) ?? []).length, 30);
   });

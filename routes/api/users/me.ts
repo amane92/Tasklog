@@ -7,8 +7,9 @@ import { recheckPassword } from '#server/password-recheck.ts';
 import type { AuthUser, RequestBody, UserRow } from '#server/types.ts';
 
 /**
- * The new password's hash, or the answer refusing it: a change needs the current password and must meet the policy.
- * The policy is checked first, so a refused new password says nothing about whether the current one was right.
+ * The new password's hash, or the answer refusing it: a change needs a browser session, the current password and a
+ * new one that meets the policy. A leaked API key must not turn into the account itself. The policy is checked
+ * before the current password, so a refused new password says nothing about whether the current one was right.
  */
 async function newPasswordHash(
   db: D1Database,
@@ -16,6 +17,8 @@ async function newPasswordHash(
   user: AuthUser,
   body: RequestBody
 ): Promise<{ hash: string } | { denied: Response }> {
+  const keyRefused = refuseApiKey(request, 'パスワードの変更は、ブラウザーでログインして行ってください。');
+  if (keyRefused) return { denied: keyRefused };
   const current = String(body.current_password ?? '');
   if (!current) return { denied: error('現在のパスワードを入力してください', 400, 'CURRENT_PASSWORD_REQUIRED') };
   const password = String(body.password);
@@ -56,11 +59,6 @@ export const PATCH = defineHandler(async (c) => {
   const body = await parseBody(request);
   const updates: string[] = [];
   const params: (string | number)[] = [];
-  // A personal API key cannot change the password: a leaked key must not turn into the account itself.
-  if (body.password !== undefined) {
-    const keyRefused = refuseApiKey(request);
-    if (keyRefused) return keyRefused;
-  }
   const passwordChange = body.password === undefined ? null : await newPasswordHash(env.DB, request, user, body);
   if (passwordChange && 'denied' in passwordChange) return passwordChange.denied;
   const profileChanges = await changedProfileFields(env.DB, user.id, body);
@@ -91,13 +89,11 @@ export const PATCH = defineHandler(async (c) => {
       .run();
   }
   if (passwordChange) {
-    // Whoever knew the old password may hold another session or an API key made with one; only the session
-    // making the change survives.
+    // Whoever knew the old password may hold another session; only the one making the change survives.
     const session = await requestSession(request, env.DB, user.id);
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(user.id, session?.id ?? 0),
-      env.DB.prepare('DELETE FROM api_keys WHERE user_id = ?').bind(user.id),
-    ]);
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?')
+      .bind(user.id, session?.id ?? 0)
+      .run();
     await recordAuditLog(env.DB, { user, action: 'パスワードを変更', category: 'security', target: user.email, request });
   }
   if (profileChanges.length > 0) {
