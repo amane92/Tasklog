@@ -220,6 +220,7 @@ bun run build:cli  # tasklog CLI を 1 ファイルにビルド（開発中は b
 | `tasklog/use-route-guard`        | `requireProject` / `requireIssue` を使わずに URL のキーから直接引く処理     |
 | `tasklog/no-repeated-statements` | 同じファイル内で繰り返される 5 文以上の並び                                 |
 | `tasklog/no-history-comments`    | 過去の実装や移行の経緯を語るコメント                                        |
+| `tasklog/no-input-in-sql`        | `prepare()` の SQL 文に入力値を直接埋め込む書き方（値は `?` と `bind()`）   |
 | `tasklog/no-emoji-or-em-dash`    | 絵文字と全角ダッシュ                                                        |
 | `tasklog/no-feature-flag-env`    | 機能の切り替えに使う環境変数                                                |
 | `tasklog/no-unused-env`          | 定義されているのにどこからも読まれない環境変数                              |
@@ -380,7 +381,7 @@ cloudflare: {
 2. **Cloudflare WAF（独自ドメイン運用向け・任意）**
    - 独自ドメインで運用する場合は、Cloudflare ダッシュボードから Free プランの WAF Custom Rules / Rate Limiting Rules を追加すると Worker 到達前にエッジ遮断できます（外部トークンを渡す独自スクリプトは同梱していません）。
 3. **GitHub 自動セキュリティ監査**
-   - 独自 oxlint セキュリティルール（`require-route-auth` / `use-route-guard` / `no-silent-catch`）、CodeQL、Dependency Review、OpenSSF Scorecard、Dependabot、リリース成果物の GitHub Artifact Attestations を常時実行しています。
+   - 独自 oxlint セキュリティルール（`require-route-auth` / `use-route-guard` / `no-silent-catch` / `no-input-in-sql`）、CodeQL、Dependency Review、OpenSSF Scorecard、Dependabot、リリース成果物の GitHub Artifact Attestations を常時実行しています。
 
 ### Cloudflare 運用コスト目安
 

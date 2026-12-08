@@ -18,6 +18,7 @@
     "typescript/no-unnecessary-type-assertion": "error",
     "tasklog/no-emoji-or-em-dash": "error",
     "tasklog/no-history-comments": "error",
+    "tasklog/no-input-in-sql": "error",
     "tasklog/no-repeated-statements": "error",
     "tasklog/no-silent-catch": "error"
   },

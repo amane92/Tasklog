@@ -154,6 +154,40 @@ export const cases: Record<keyof typeof plugin.rules, Cases> = {
     ],
   },
 
+  'no-input-in-sql': {
+    valid: [
+      { name: 'values are bound', code: "db.prepare('SELECT * FROM users WHERE id = ?').bind(body.id);" },
+      { name: 'a constant fragment', code: 'db.prepare(`SELECT ${COLUMNS} FROM users WHERE id = ?`);' },
+      {
+        name: 'fragments the code built',
+        code: "db.prepare(`SELECT * FROM issues i WHERE ${where.join(' AND ')} AND ${visible.sql} ORDER BY ${sortCol} ${orderDir}`);",
+      },
+      { name: 'a choice between literals', code: "db.prepare(`SELECT * FROM issues ${guest ? 'WHERE is_internal = 0' : ''}`);" },
+      { name: 'placeholders mapped from columns', code: "db.prepare(`UPDATE t SET ${columns.map((col) => `${col} = ?`).join(', ')}`);" },
+      { name: 'not SQL', code: 'compiler.prepare(`${body.name}`.trim());' },
+    ],
+    invalid: [
+      { name: 'a body field', code: 'db.prepare(`SELECT * FROM users WHERE name = ${body.name}`);', errors: [{ messageId: 'input' }] },
+      {
+        name: 'a query parameter',
+        code: "db.prepare(`SELECT * FROM issues ORDER BY ${sp.get('sort')}`);",
+        errors: [{ messageId: 'input' }],
+      },
+      {
+        name: 'a route parameter',
+        code: "db.prepare(`SELECT * FROM t WHERE k = '${c.req.param('key')}'`);",
+        errors: [{ messageId: 'input' }],
+      },
+      { name: 'a converted value', code: 'db.prepare(`SELECT * FROM t LIMIT ${String(limit)}`);', errors: [{ messageId: 'input' }] },
+      { name: 'a lookup by a computed key', code: 'db.prepare(`SELECT ${COLUMNS[key]} FROM t`);', errors: [{ messageId: 'input' }] },
+      {
+        name: 'input inside a joined list',
+        code: "db.prepare(`SELECT * FROM t WHERE ${[`a = '${body.a}'`].join(' AND ')}`);",
+        errors: [{ messageId: 'input' }],
+      },
+    ],
+  },
+
   'no-emoji-or-em-dash': {
     valid: [
       { name: 'a hyphen', code: 'const title = "v2 - release";' },
