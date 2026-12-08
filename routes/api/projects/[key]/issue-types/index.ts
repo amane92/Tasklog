@@ -6,6 +6,6 @@ export const POST = defineHandler(async (c) =>
     table: 'issue_types',
     key: 'issueType',
     emptyNameError: '種別名を入力してください',
-    defaultColor: '#12A594',
+    defaultColor: '#1C7ED6',
   })
 );

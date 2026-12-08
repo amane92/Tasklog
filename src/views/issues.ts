@@ -105,7 +105,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         <div class="issue-slideover">
           <div class="flex justify-between items-center mb-2">
             <div class="flex items-center gap-2">
-              <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#12A594')}">${esc(i.issue_type_name || 'タスク')}</span>
+              <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>
               <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:700;">${esc(i.issue_key)}</a>
             </div>
             <div class="flex gap-1">
@@ -388,7 +388,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                   : ''
             }
           </td>
-          <td style="width:88px;"><span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#12A594')}">${esc(i.issue_type_name || 'タスク')}</span></td>
+          <td style="width:88px;"><span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span></td>
           <td style="width:128px;white-space:nowrap;">
             <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;" onclick="event.stopPropagation()">${esc(i.issue_key)}</a>
           </td>

@@ -155,7 +155,7 @@ const COLUMNS: Record<ColumnKey, Column> = {
     label: '種別',
     cell: (i) =>
       i.issue_type_name
-        ? `<span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#12A594')}">${esc(i.issue_type_name)}</span>`
+        ? `<span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name)}</span>`
         : '',
   },
   key: {

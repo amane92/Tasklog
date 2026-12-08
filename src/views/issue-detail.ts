@@ -64,7 +64,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               .map(
                 (c: ApiData) => `
               <tr>
-                <td style="width:82px;"><span class="pill pill-type" style="--pill:${safeColor(c.issue_type_color, '#12A594')}">${esc(c.issue_type_name || 'タスク')}</span></td>
+                <td style="width:82px;"><span class="pill pill-type" style="--pill:${safeColor(c.issue_type_color, '#1C7ED6')}">${esc(c.issue_type_name || 'タスク')}</span></td>
                 <td style="width:118px;"><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="font-weight:700;">${esc(c.issue_key)}</a></td>
                 <td><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="color:#222;">${esc(c.summary)}</a></td>
                 <td style="width:120px;">${c.assignee_name ? `<div class="flex items-center gap-1">${avatarHtml(c.assignee_name, c.assignee_color, 'avatar-sm')} <span class="text-xs">${esc(c.assignee_name)}</span></div>` : ''}</td>
@@ -127,7 +127,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 (r: ApiData) => `
               <div class="flex justify-between items-center" style="padding:8px 16px;border-bottom:1px solid #ececec;">
                 <div class="flex items-center gap-2">
-                  <span class="pill pill-type" style="--pill:${safeColor(r.issue_type_color, '#12A594')}">${esc(r.issue_type_name || 'タスク')}</span>
+                  <span class="pill pill-type" style="--pill:${safeColor(r.issue_type_color, '#1C7ED6')}">${esc(r.issue_type_name || 'タスク')}</span>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="font-weight:700;">${esc(r.issue_key)}</a>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="color:#222;">${esc(r.summary)}</a>
                 </div>
@@ -222,7 +222,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         <!-- Row 1: Type pill + Key + Copy | Start/Due + Clickable Status Pill -->
         <div class="issue-top-meta">
           <div class="flex items-center gap-2">
-            <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#12A594')}">${esc(i.issue_type_name || 'タスク')}</span>
+            <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>
             <strong style="font-size:14px;color:#333;">${esc(i.issue_key)}</strong>
             <button type="button" class="btn-circle" id="copy-issue-key" title="課題キーと件名をコピー">${ICONS.copy}</button>
           </div>

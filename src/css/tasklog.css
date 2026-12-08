@@ -3240,7 +3240,7 @@ dialog.tasklog-dialog::backdrop {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
 }
 .toast.success {
-  background: #2c9a7a;
+  background: var(--gray-9);
 }
 .toast.error {
   background: #c9302c;

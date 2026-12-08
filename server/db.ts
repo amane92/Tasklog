@@ -46,7 +46,7 @@ export type NotificationEmailOutcome = { userId: number } & EmailSendResult;
 export type BackgroundContext = Pick<ExecutionContext, 'waitUntil'> | null | undefined;
 
 export const DEFAULT_ISSUE_TYPES = [
-  { name: 'タスク', color: '#12A594', display_order: 1 },
+  { name: 'タスク', color: '#1C7ED6', display_order: 1 },
   { name: 'バグ', color: '#CE2C31', display_order: 2 },
   { name: '要望', color: '#8E4EC6', display_order: 3 },
   { name: 'その他', color: '#687076', display_order: 4 },

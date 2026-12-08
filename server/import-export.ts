@@ -288,7 +288,7 @@ export async function importTasklogBundle(
     (t: { name: string; color?: string }, i) =>
       db
         .prepare('INSERT INTO issue_types (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
-        .bind(projectId, t.name, isValidHexColor(t.color) ? t.color : '#12A594', i + 1),
+        .bind(projectId, t.name, isValidHexColor(t.color) ? t.color : '#1C7ED6', i + 1),
     (t) => t.name
   );
   const getStatusMap = stageGroup(
