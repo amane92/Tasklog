@@ -184,13 +184,13 @@ export async function renderProjectSettings(
         <h2 style="margin:0 0 14px;font-size:17px;">種別の設定</h2>
         <form id="add-type-form" class="flex gap-2 mb-3" style="max-width:440px;">
           <input class="form-control" name="name" required placeholder="新しい種別名（例: 要件定義 / 改善）" />
-          <input type="color" name="color" value="#a1af2f" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+          <input type="color" name="color" value="#12A594" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
           <button type="submit" class="btn btn-primary">追加</button>
         </form>
         <table class="data-table" style="max-width:560px;border:1px solid #e5e5e5;">
           <thead><tr><th>種別</th><th>カラー</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
-            ${meta.issueTypes.map((t: ApiData) => `<tr><td><span class="pill pill-type" style="background:${safeColor(t.color, '#7EA800')}">${esc(t.name)}</span></td><td class="text-xs text-muted"><code>${esc(t.color)}</code></td><td><button type="button" class="btn btn-xs" data-del-type="${t.id}">削除</button></td></tr>`).join('')}
+            ${meta.issueTypes.map((t: ApiData) => `<tr><td><span class="pill pill-type" style="--pill:${safeColor(t.color, '#12A594')}">${esc(t.name)}</span></td><td class="text-xs text-muted"><code>${esc(t.color)}</code></td><td><button type="button" class="btn btn-xs" data-del-type="${t.id}">削除</button></td></tr>`).join('')}
           </tbody>
         </table>
       `;
@@ -199,14 +199,14 @@ export async function renderProjectSettings(
         <h2 style="margin:0 0 14px;font-size:17px;">状態の設定</h2>
         <form id="add-status-form" class="flex gap-2 mb-3 items-center" style="flex-wrap:wrap;max-width:600px;">
           <input class="form-control" name="name" required placeholder="新しい状態名（例: ICEBOX / レビュー中）" style="flex:1;min-width:200px;" />
-          <input type="color" name="color" value="#393939" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+          <input type="color" name="color" value="#687076" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
           <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" /> 完了扱い</label>
           <button type="submit" class="btn btn-primary">追加</button>
         </form>
         <table class="data-table" style="max-width:580px;border:1px solid #e5e5e5;">
           <thead><tr><th>状態</th><th>完了扱い</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
-            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="background:${safeColor(s.color, '#4488C5')}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
+            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="--pill:${safeColor(s.color, '#3E63DD')}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
           </tbody>
         </table>
       `;

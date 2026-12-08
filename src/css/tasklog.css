@@ -350,11 +350,15 @@ textarea:focus-visible {
   width: 30px;
   height: 30px;
   border-radius: 4px;
-  color: var(--link);
+  color: var(--brand-primary);
   margin-right: 8px;
   cursor: pointer;
   flex-shrink: 0;
   text-decoration: none;
+}
+.space-logo-btn svg {
+  width: 24px;
+  height: 24px;
 }
 .space-logo-btn:hover {
   background: rgba(0, 0, 0, 0.06);
@@ -393,7 +397,7 @@ textarea:focus-visible {
   width: 24px;
   height: 24px;
   border-radius: 100%;
-  background: #6d94d4;
+  background: var(--brand-primary);
   color: #fff;
   border: none;
   display: inline-flex;
@@ -405,7 +409,7 @@ textarea:focus-visible {
   transition: background 0.12s;
 }
 .topbar-plus-btn:hover {
-  background: #5880c2;
+  background: var(--brand-primary-hover);
 }
 
 .topbar-right {
@@ -1327,37 +1331,57 @@ textarea:focus-visible {
   line-height: 17px;
   white-space: nowrap;
 }
+.pill-type,
+.pill-type-board,
+.pill-status,
+.pill-status-lg,
+.status-stat-pill {
+  --pill: #687076;
+  background: color-mix(in srgb, var(--pill) 13%, #fff);
+  color: color-mix(in oklab, var(--pill) 55%, #000);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill) 30%, #fff);
+  font-weight: 600;
+}
 .pill-type {
   min-width: 76px;
-  height: 19px;
-  padding: 1px 6px;
-  border-radius: 20px;
+  height: 20px;
+  padding: 1px 8px;
+  border-radius: 4px;
   font-size: 12px;
-  line-height: 17px;
+  line-height: 18px;
 }
 .pill-type-board {
   min-width: 42px;
-  height: 14px;
+  height: 16px;
   padding: 0 6px;
-  border-radius: 10px;
+  border-radius: 3px;
   font-size: 10px;
-  line-height: 14px;
+  line-height: 16px;
+}
+.pill-status,
+.pill-status-lg {
+  gap: 6px;
+  height: 22px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  line-height: 20px;
+}
+.pill-status::before,
+.pill-status-lg::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pill);
 }
 .pill-status {
   min-width: 80px;
-  height: 22px;
-  padding: 1px 8px;
-  border-radius: 20px;
   font-size: 12px;
-  line-height: 20px;
 }
 .pill-status-lg {
   min-width: 110px;
-  height: 22px;
-  padding: 1px 8px;
-  border-radius: 20px;
   font-size: 13px;
-  line-height: 20px;
 }
 .pill-action {
   height: 20px;
@@ -1415,10 +1439,10 @@ textarea:focus-visible {
   color: #d9383a;
 }
 .priority-3 {
-  color: #4488c5;
+  color: var(--link);
 }
 .priority-4 {
-  color: #5eb5a6;
+  color: var(--text-muted);
 }
 
 .due-overdue {
@@ -1855,8 +1879,7 @@ textarea.form-control {
 .status-stat-pill {
   width: 100%;
   height: 22px;
-  border-radius: 11px;
-  color: #fff;
+  border-radius: 6px;
   font-weight: 700;
   font-size: 12px;
   display: flex;
