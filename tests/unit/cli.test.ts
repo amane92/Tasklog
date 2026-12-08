@@ -129,7 +129,7 @@ describe('tasklog CLI: command line', () => {
     const overview = await run([]);
     assert.equal(overview.code, 0);
     assert.ok(overview.out.includes('tasklog <コマンド>'));
-    for (const noun of ['issue', 'wiki', 'repo', 'auth', 'api', 'mcp'])
+    for (const noun of ['issue', 'wiki', 'repo', 'auth', 'api', 'mcp', 'import'])
       assert.ok(new RegExp(`^  ${noun}\\s`, 'm').test(overview.out), noun);
 
     const noun = await run(['issue', '--help']);
